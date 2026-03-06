@@ -2,7 +2,6 @@ import struct
 import binascii 
 import time
 import traceback
-import serial as Serial1
 import socket
 
 # BAUDRATE = 115200
@@ -36,8 +35,8 @@ def reverse_byte_order(input):
 while True:
     try:
         Number_port = str(input("Введите номер порта: ")) 
-        IP = str(input("Айпи")) # Арес сервера 
-        PORT = int(Number_port)
+        IP = str(input("Айпи: ")) # Арес сервера 
+        PORT = 8080
         slave = (int(input("Введите slave/адрес устройства: ")))
         TIMEOUT = 5 
         error_check = 0
