@@ -1,0 +1,373 @@
+"""
+Модуль для опроса устройств по Modbus.
+Поддерживает: TCP (socket) и COM (pyserial) подключения.
+"""
+import struct
+import binascii
+import time
+import logging
+import threading
+import socket
+from typing import Union, Optional
+
+try:
+    import serial
+    SERIAL_AVAILABLE = True
+except ImportError:
+    SERIAL_AVAILABLE = False
+    serial = None
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+# Константы протокола
+FUNCTION_CODE = 203
+PACKET_SIZE = 280
+VALUES_PER_CELL = 32  # 128 bytes / 4 bytes per float
+TOTAL_CELLS = 64
+EXPECTED_VALUES = TOTAL_CELLS * VALUES_PER_CELL  # 2048
+DEFAULT_TIMEOUT = 5
+DEFAULT_BAUDRATE = 115200
+
+def hex_convert(value: int) -> str:
+    """Конвертирует целое число в hex-строку (2 символа)."""
+    return format(int(value), '02x')
+
+
+def crc16_ccitt(data: bytes, poly: int = 0x1021) -> int:
+    """Расчёт CRC16-CCITT (полином 0x1021, init 0xFFFF)."""
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = (crc << 1) ^ poly
+            else:
+                crc = crc << 1
+            crc &= 0xFFFF
+    return crc
+
+
+def reverse_byte_order(data: Union[bytes, int]) -> bytes:
+    """Меняет порядок байт в данных (big-endian ↔ little-endian)."""
+    if isinstance(data, int):
+        data = data.to_bytes(2, byteorder='big')
+    ba = bytearray(data)
+    ba.reverse()
+    return bytes(ba)
+
+
+def build_modbus_request(slave: int, memory_cell: int, packets: int = 1) -> bytes:
+    """Формирует запрос: [Slave][Func][Addr][Count][CRC]."""
+    slave_hex = hex_convert(slave)
+    func_hex = hex_convert(FUNCTION_CODE)
+    addr_hex = hex_convert(memory_cell)
+    count_hex = hex_convert(packets)
+    
+    message = slave_hex + func_hex + addr_hex + count_hex
+    data = bytes.fromhex(message)
+    
+    # Расчёт и добавление CRC
+    checksum = crc16_ccitt(data)
+    checksum_swapped = reverse_byte_order(checksum)
+    checksum_hex = format(int.from_bytes(checksum_swapped, byteorder='big'), "04X")
+    
+    return binascii.unhexlify(message + checksum_hex)
+
+
+def parse_modbus_response(response: bytes, expected_slave: int) -> Optional[dict]:
+    """Парсит ответ устройства, возвращает данные или None при ошибке."""
+    if len(response) < PACKET_SIZE + 2:  # +2 для заголовка Slave+Func
+        return None
+    
+    # Проверка заголовка
+    header = response[:2].hex()
+    expected_header = hex_convert(expected_slave) + hex_convert(FUNCTION_CODE)
+    if header != expected_header:
+        return None
+    
+    # Пропускаем заголовок
+    payload = response[2:2+PACKET_SIZE]
+    if len(payload) < PACKET_SIZE:
+        return None
+    
+    # Извлечение данных
+    x_bytes = payload[0:128]   # 32 float по оси X
+    y_bytes = payload[128:256] # 32 float по оси Y
+    error_bytes = payload[268:270]
+    
+    # Декодирование float (little-endian)
+    x_values = [struct.unpack('<f', x_bytes[i:i+4])[0] for i in range(0, len(x_bytes), 4)]
+    y_values = [struct.unpack('<f', y_bytes[i:i+4])[0] for i in range(0, len(y_bytes), 4)]
+    error_count = struct.unpack('<H', error_bytes)[0]
+    
+    return {
+        "x": x_values,
+        "y": y_values,
+        "error_count": error_count,
+        "timestamp": time.time()
+    }
+
+
+def connect_tcp(ip: str, port: int, timeout: float) -> Optional[socket.socket]:
+    """Устанавливает TCP соединение."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect((ip, port))
+        logger.info(f"TCP подключено: {ip}:{port}")
+        return sock
+    except Exception as e:
+        logger.error(f"TCP ошибка подключения: {e}")
+        return None
+
+
+def connect_com(port: str, baudrate: int, timeout: float) -> Optional['serial.Serial']:
+    """Устанавливает COM-соединение."""
+    if not SERIAL_AVAILABLE:
+        logger.error("Библиотека pyserial не установлена. Выполните: pip install pyserial")
+        return None
+    try:
+        # Нормализация имени порта для Windows
+        if port.startswith("COM") and not port.startswith("\\\\.\\"):
+            port = f"\\\\.\\{port}"
+        
+        ser = serial.Serial(
+            port=port,
+            baudrate=baudrate,
+            timeout=timeout,
+            parity=serial.PARITY_NONE,
+            stopbits=serial.STOPBITS_ONE,
+            bytesize=serial.EIGHTBITS
+        )
+        logger.info(f"COM подключено: {port} @ {baudrate}")
+        return ser
+    except Exception as e:
+        logger.error(f"COM ошибка подключения: {e}")
+        return None
+
+
+def read_memory_cells(
+    connection: Union[socket.socket, 'serial.Serial'],
+    is_tcp: bool,
+    slave: int,
+    start_cell: int,
+    end_cell: int,
+    cancel_event: threading.Event,
+    progress_callback: Optional[callable] = None
+) -> dict:
+    """
+    Читает ячейки памяти устройства.
+    Возвращает агрегированные результаты.
+    """
+    x_all = []
+    y_all = []
+    errors = []
+    total_cells = end_cell - start_cell + 1
+    
+    for cell_idx in range(start_cell, end_cell + 1):
+        if cancel_event and cancel_event.is_set():
+            return {"error": "Операция отменена", "success": False}
+        
+        # Формирование и отправка запроса
+        request = build_modbus_request(slave, cell_idx)
+        
+        # Попытка обмена (до 3 раз)
+        response = None
+        for attempt in range(3):
+            try:
+                if is_tcp:
+                    connection.sendall(request)
+                else:
+                    connection.reset_input_buffer()
+                    connection.write(request)
+                
+                # Чтение ответа
+                response = b''
+                start_read = time.time()
+                while len(response) < PACKET_SIZE + 2:
+                    if cancel_event and cancel_event.is_set():
+                        return {"error": "Операция отменена", "success": False}
+                    if time.time() - start_read > DEFAULT_TIMEOUT:
+                        break
+                    
+                    if is_tcp:
+                        part = connection.recv(PACKET_SIZE + 2)
+                    else:
+                        part = connection.read(PACKET_SIZE + 2)
+                    
+                    if not part:
+                        break
+                    response += part
+                
+                if len(response) >= PACKET_SIZE + 2:
+                    break
+                    
+            except Exception as e:
+                logger.warning(f"Попытка {attempt+1} failed: {e}")
+                time.sleep(5)
+                continue
+        
+        if not response or len(response) < PACKET_SIZE + 2:
+            errors.append(f"Cell {cell_idx}: No response")
+            continue
+        
+        # Парсинг ответа
+        parsed = parse_modbus_response(response, slave)
+        if parsed:
+            x_all.extend(parsed["x"])
+            y_all.extend(parsed["y"])
+            if parsed["error_count"] > 0:
+                errors.append(f"Cell {cell_idx}: device errors={parsed['error_count']}")
+        else:
+            errors.append(f"Cell {cell_idx}: Parse error")
+        
+        # Обновление прогресса
+        if progress_callback:
+            pct = (cell_idx - start_cell + 1) / total_cells * 100
+            progress_callback(f"Ячейка {cell_idx}/{end_cell}", pct)
+    
+    return {
+        "x": x_all,
+        "y": y_all,
+        "errors": errors,
+        "success": len(x_all) >= EXPECTED_VALUES * 0.9  # Допускаем 10% потерь
+    }
+
+
+def calculate_statistics(values: list[float]) -> dict:
+    """Вычисляет статистику для списка значений."""
+    if not values:
+        return {"min": None, "max": None, "avg": None, "count": 0}
+    return {
+        "min": round(min(values), 6),
+        "max": round(max(values), 6),
+        "avg": round(sum(values) / len(values), 6),
+        "count": len(values)
+    }
+
+
+def check_modbus_raw(
+    connection_type: str,  # "tcp" или "com"
+    address: str,          # IP или COM-порт
+    port: int,             # TCP-порт или baudrate
+    slave: int,
+    start_cell: int = 0,
+    end_cell: int = TOTAL_CELLS - 1,
+    device_name: str = None,
+    cancel_event: threading.Event = None,
+    progress_callback: callable = None
+) -> dict:
+    """
+    Основная функция проверки устройства.
+    """
+    if device_name is None:
+        device_name = f"MODBUS@{address}"
+    
+    result = {
+        "device": device_name,
+        "connection": f"{connection_type.upper()}:{address}:{port}",
+        "slave": slave,
+        "success": False,
+        "errors": [],
+        "statistics": {},
+        "timestamp": time.time()
+    }
+    
+    # Подключение
+    if connection_type.lower() == "tcp":
+        conn = connect_tcp(address, port, DEFAULT_TIMEOUT)
+        is_tcp = True
+    else:
+        conn = connect_com(address, port, DEFAULT_TIMEOUT)
+        is_tcp = False
+    
+    if not conn:
+        result["errors"].append(f"Connection failed: {address}:{port}")
+        return result
+    
+    try:
+        if cancel_event and cancel_event.is_set():
+            result["errors"].append("Отменено перед прочтением")
+            return result
+        
+        # Чтение данных
+        logger.info(f"Чтение ячеек {start_cell}-{end_cell} (Slave={slave})...")
+        read_result = read_memory_cells(
+            connection=conn,
+            is_tcp=is_tcp,
+            slave=slave,
+            start_cell=start_cell,
+            end_cell=end_cell,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback
+        )
+        
+        if cancel_event and cancel_event.is_set():
+            result["errors"].append("Отменено во время чтения")
+            return result
+        
+        # Обработка результатов
+        if read_result.get("success"):
+            result["success"] = True
+            result["statistics"] = {
+                "x": calculate_statistics(read_result["x"]),
+                "y": calculate_statistics(read_result["y"]),
+                "total_read": len(read_result["x"])
+            }
+        else:
+            result["errors"].extend(read_result.get("errors", []))
+            result["statistics"] = {
+                "x": calculate_statistics(read_result.get("x", [])),
+                "y": calculate_statistics(read_result.get("y", [])),
+                "total_read": len(read_result.get("x", []))
+            }
+        
+        if read_result.get("errors"):
+            result["errors"].extend(read_result["errors"])
+            
+    except Exception as e:
+        logger.error(f"Ошибка при чтении: {e}", exc_info=True)
+        result["errors"].append(f"Runtime error: {str(e)}")
+    finally:
+        # Закрытие соединения
+        try:
+            if is_tcp:
+                conn.close()
+            else:
+                if conn.is_open:
+                    conn.close()
+        except:
+            pass
+    
+    return result
+
+
+def format_modbus_result(result: dict) -> str:
+    """Форматирует результат для вывода в GUI."""
+    lines = []
+    
+    # Заголовок
+    status = "✅" if result.get("success") else "❌"
+    lines.append(f"{status} {result['device']} ({result['connection']})")
+    lines.append(f"   Slave: {result['slave']} | 🕐 {time.strftime('%H:%M:%S', time.localtime(result['timestamp']))}")
+    
+    # Статистика
+    stats = result.get("statistics", {})
+    if stats.get("x") and stats["x"]["count"] > 0:
+        x = stats["x"]
+        y = stats["y"]
+        lines.append(f"   📊 Прочитано: {x['count']} значений")
+        lines.append(f"   📈 X: min={x['min']}, max={x['max']}, avg={x['avg']}")
+        lines.append(f"   📉 Y: min={y['min']}, max={y['max']}, avg={y['avg']}")
+    else:
+        lines.append(f"   ⚠️ Нет данных для статистики")
+    
+    # Ошибки (если есть)
+    if result.get("errors"):
+        lines.append(f"   ⚠️ Ошибки ({len(result['errors'])}):")
+        for err in result["errors"]:
+            lines.append(f"      • {err}")
+    
+    lines.append("-" * 60)
+    return "\n".join(lines)
