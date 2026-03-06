@@ -153,7 +153,7 @@ def main():
     """Основная функция"""
     try:
         # config_path = os.path.join("cfg", platform.uname()[1], "DeviceList.json")
-        config_path = 'app/cfg/DeviceList.json'
+        config_path = 'cfg/DeviceList.json'
         with open(config_path, "r") as device_config:
             DeviceList = json.load(device_config)
     except Exception as e:

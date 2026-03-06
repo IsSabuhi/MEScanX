@@ -6,8 +6,9 @@ import platform
 import struct
 import math
 
-with open(f"cfg/{str(platform.uname()[1])}/DeviceList.json", "r+") as f:
-    DeviceList = json.load(f)
+config_path = 'cfg/DeviceList.json'
+with open(config_path, "r") as device_config:
+    DeviceList = json.load(device_config)
 
 
 def deg2rad(degrees):
