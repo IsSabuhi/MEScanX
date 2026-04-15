@@ -25,7 +25,6 @@ FUNCTION_CODE = 203
 PACKET_SIZE = 280
 VALUES_PER_CELL = 32  # 128 bytes / 4 bytes per float
 TOTAL_CELLS = 64
-EXPECTED_VALUES = TOTAL_CELLS * VALUES_PER_CELL  # 2048
 DEFAULT_TIMEOUT = 5
 DEFAULT_BAUDRATE = 115200
 
@@ -227,11 +226,15 @@ def read_memory_cells(
             pct = (cell_idx - start_cell + 1) / total_cells * 100
             progress_callback(f"Ячейка {cell_idx}/{end_cell}", pct)
     
+    expected_values = total_cells * VALUES_PER_CELL
+    min_success_values = int(expected_values * 0.9)  # Допускаем 10% потерь
+
     return {
         "x": x_all,
         "y": y_all,
         "errors": errors,
-        "success": len(x_all) >= EXPECTED_VALUES * 0.9  # Допускаем 10% потерь
+        "expected_values": expected_values,
+        "success": len(x_all) >= min_success_values and len(y_all) >= min_success_values
     }
 
 

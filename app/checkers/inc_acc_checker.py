@@ -30,7 +30,7 @@ def decode_inc_registers(registers: list[int]) -> tuple[int, int]:
     # registers[0]=X_lo, [1]=X_hi, [2]=Y_lo, [3]=Y_hi
     x_bytes = struct.pack("<H", registers[0]) + struct.pack("<H", registers[1])
     y_bytes = struct.pack("<H", registers[2]) + struct.pack("<H", registers[3])
-    return struct.unpack("i", x_bytes)[0], struct.unpack("i", y_bytes)[0]
+    return struct.unpack("<i", x_bytes)[0], struct.unpack("<i", y_bytes)[0]
 
 
 def parse_slave_list(slave_input: str) -> list[int]:

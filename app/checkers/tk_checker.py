@@ -165,10 +165,17 @@ def read_sensor_data(client, slave, sensor_count, cancel_event=None, progress_ca
             raw_value = value_result.registers[0]
             multiplier = -2
             if not multiplier_result.isError():
-                multiplier = multiplier_result.registers[0]
+                # Для совместимости оставляем старое поведение (/100), а multiplier
+                # используем только когда устройство возвращает signed exponent.
+                to_bytes_mult = struct.pack(">H", multiplier_result.registers[0])
+                multiplier = struct.unpack(">h", to_bytes_mult)[0]
             to_bytes = struct.pack(">H", raw_value)
             [decoded_measure] = struct.unpack(">h", to_bytes)
-            temperature = decoded_measure / 100.0
+            if -6 <= multiplier <= 6:
+                temperature = decoded_measure * (10 ** multiplier)
+            else:
+                # Фолбэк на старую формулу для устройств с невалидным multiplier.
+                temperature = decoded_measure / 100.0
             sensor_data[f"Sensor{i+1}"] = round(temperature, 2)
             if progress_callback:
                 progress_callback(i + 1, total)
