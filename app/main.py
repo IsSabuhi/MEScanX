@@ -2,6 +2,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, scrolledtext
 import threading
 import queue
+import re
+import time
 import checkers.tk_checker as tk_checker
 import checkers.inc_acc_checker as inc_checker
 import checkers.modbus_checker as modbus_checker
@@ -33,6 +35,8 @@ class AsyncApp:
         self.status_tk = None
         self.status_inc = None
         self.status_modbus = None 
+        self.summary_labels = {}
+        self.summary_state = {}
 
         style = ttk.Style()
         style.theme_use('clam')
@@ -50,6 +54,203 @@ class AsyncApp:
         self.setup_inc_tab()
         self.setup_modbus_tab()
         self.process_queue()
+
+    def _parse_slave_input(self, slave_input: str):
+        """Парсит строку вида 1,2,5-10 в список slave и список невалидных токенов."""
+        text = (slave_input or "").replace(" ", "")
+        if not text:
+            return [], []
+
+        slaves = set()
+        invalid = []
+        for token in text.split(","):
+            if not token:
+                continue
+            if "-" in token:
+                try:
+                    start, end = map(int, token.split("-", 1))
+                    if start > end or start < 0:
+                        raise ValueError
+                    slaves.update(range(start, end + 1))
+                except ValueError:
+                    invalid.append(token)
+            else:
+                try:
+                    value = int(token)
+                    if value < 0:
+                        raise ValueError
+                    slaves.add(value)
+                except ValueError:
+                    invalid.append(token)
+
+        return sorted(slaves), invalid
+
+    def _parse_cells_input(self, cells_input: str):
+        """Парсит диапазон ячеек в формате '0-63' или '10'."""
+        text = (cells_input or "").strip()
+        if not text:
+            raise ValueError
+        if "-" in text:
+            start_cell, end_cell = map(int, text.split("-", 1))
+        else:
+            start_cell = end_cell = int(text)
+        if not (0 <= start_cell <= end_cell < 64):
+            raise ValueError
+        return start_cell, end_cell
+
+    def _set_summary(self, tab: str, total=None, success=None, errors=None, running=None, last_run=None):
+        """Обновляет карточки сводки для вкладки."""
+        default_state = {"total": 0, "success": 0, "errors": 0, "running": 0, "last_run": "—"}
+        state = self.summary_state.setdefault(tab, default_state.copy())
+
+        if total is not None:
+            state["total"] = total
+        if success is not None:
+            state["success"] = success
+        if errors is not None:
+            state["errors"] = errors
+        if running is not None:
+            state["running"] = running
+        if last_run is not None:
+            state["last_run"] = last_run
+
+        labels = self.summary_labels.get(tab)
+        if labels:
+            labels["total"].config(text=f"Всего: {state['total']}")
+            labels["success"].config(text=f"Успешно: {state['success']}")
+            labels["errors"].config(text=f"Ошибки: {state['errors']}")
+            labels["running"].config(text=f"В работе: {state['running']}")
+            labels["last_run"].config(text=f"Последний запуск: {state['last_run']}")
+
+    def _create_summary_panel(self, parent, tab: str):
+        frame = ttk.LabelFrame(parent, text="Сводка запуска")
+        frame.pack(fill='x', padx=10, pady=4)
+
+        labels = {
+            "total": ttk.Label(frame, text="Всего: 0"),
+            "success": ttk.Label(frame, text="Успешно: 0", foreground=self.colors["success"]),
+            "errors": ttk.Label(frame, text="Ошибки: 0", foreground=self.colors["error"]),
+            "running": ttk.Label(frame, text="В работе: 0", foreground=self.colors["running"]),
+            "last_run": ttk.Label(frame, text="Последний запуск: —")
+        }
+
+        for idx, key in enumerate(["total", "success", "errors", "running", "last_run"]):
+            labels[key].grid(row=0, column=idx, padx=8, pady=4, sticky='w')
+
+        self.summary_labels[tab] = labels
+        self._set_summary(tab, total=0, success=0, errors=0, running=0, last_run="—")
+
+    def _update_slave_hint(self, entry_widget, label_widget):
+        text = entry_widget.get().strip()
+        if not text:
+            label_widget.config(text="💡 Формат: 1,2,5-10", foreground="#666")
+            return
+        slaves, invalid = self._parse_slave_input(text)
+        if not slaves:
+            label_widget.config(text="❌ Не удалось распознать ни одного Slave ID", foreground=self.colors["error"])
+            return
+
+        preview = ",".join(map(str, slaves[:8]))
+        suffix = "..." if len(slaves) > 8 else ""
+        if invalid:
+            label_widget.config(
+                text=f"⚠️ Распознано {len(slaves)}: {preview}{suffix}; пропущено: {', '.join(invalid[:2])}",
+                foreground="#d9822b"
+            )
+        else:
+            label_widget.config(text=f"✅ Распознано {len(slaves)}: {preview}{suffix}", foreground=self.colors["success"])
+
+    def _update_cells_hint(self):
+        text = self.entry_modbus_cells.get().strip()
+        if not text:
+            self.lbl_modbus_cells_hint.config(text="💡 Пример: 0-63 или 10", foreground="#666")
+            return
+        try:
+            start_cell, end_cell = self._parse_cells_input(text)
+            cells_count = end_cell - start_cell + 1
+            expected_values = cells_count * modbus_checker.VALUES_PER_CELL
+            self.lbl_modbus_cells_hint.config(
+                text=f"✅ Ячеек: {cells_count}, ожидаемо значений по оси: {expected_values}",
+                foreground=self.colors["success"]
+            )
+        except ValueError:
+            self.lbl_modbus_cells_hint.config(
+                text="❌ Диапазон должен быть в пределах 0-63",
+                foreground=self.colors["error"]
+            )
+
+    def _copy_text_report(self, text_widget, report_name: str):
+        content = text_widget.get("1.0", tk.END).strip()
+        if not content:
+            messagebox.showinfo("Копирование", f"Отчёт {report_name} пуст.")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(content)
+        self.root.update_idletasks()
+        messagebox.showinfo("Копирование", f"Отчёт {report_name} скопирован в буфер обмена.")
+
+    def _clear_tree(self, tree):
+        for item in tree.get_children():
+            tree.delete(item)
+
+    def _extract_slave_from_name(self, name: str) -> str:
+        match = re.search(r"Slave=(\d+)", name or "")
+        return match.group(1) if match else "—"
+
+    def _populate_tk_tree(self, results):
+        self._clear_tree(self.tree_tk)
+        for res in results:
+            success = bool(res.get("success"))
+            device_name = res.get("Device") or res.get("device") or "Unknown"
+            sensors = res.get("Sensors", {})
+            error_text = res.get("error", "")
+            event_time = res.get("Time")
+            display_time = time.strftime("%H:%M:%S", time.localtime(event_time)) if event_time else "—"
+            self.tree_tk.insert(
+                "",
+                tk.END,
+                values=(
+                    self._extract_slave_from_name(device_name),
+                    "✅" if success else "❌",
+                    len(sensors) if isinstance(sensors, dict) else 0,
+                    error_text if error_text else "—",
+                    display_time
+                )
+            )
+
+    def _populate_inc_tree(self, results):
+        self._clear_tree(self.tree_inc)
+        for res in results:
+            success = bool(res.get("success"))
+            measure = res.get("measure", {})
+            self.tree_inc.insert(
+                "",
+                tk.END,
+                values=(
+                    res.get("slave", "—"),
+                    "✅" if success else "❌",
+                    measure.get("x", "—"),
+                    measure.get("y", "—"),
+                    res.get("error", "—"),
+                    time.strftime("%H:%M:%S", time.localtime(res.get("timestamp", time.time())))
+                )
+            )
+
+    def _populate_modbus_tree(self, result):
+        self._clear_tree(self.tree_modbus)
+        stats = result.get("statistics", {})
+        x_count = stats.get("x", {}).get("count", 0) if isinstance(stats.get("x"), dict) else 0
+        self.tree_modbus.insert(
+            "",
+            tk.END,
+            values=(
+                result.get("slave", "—"),
+                "✅" if result.get("success") else "❌",
+                x_count,
+                len(result.get("errors", [])),
+                time.strftime("%H:%M:%S", time.localtime(result.get("timestamp", time.time())))
+            )
+        )
 
     # ==================== ВКЛАДКА TK ====================
     def setup_tk_tab(self):
@@ -86,7 +287,9 @@ class AsyncApp:
         self.entry_tk_slave.insert(0, "1,2,3")  # Пример: несколько устройств
         
         # Подсказка под полем
-        ttk.Label(slave_frame, text="💡 Формат: 1,2,5-10,15", font=("Segoe UI", 8), foreground="#666").pack(side='left', padx=(10, 0))
+        self.lbl_tk_slave_hint = ttk.Label(slave_frame, text="💡 Формат: 1,2,5-10,15", font=("Segoe UI", 8), foreground="#666")
+        self.lbl_tk_slave_hint.pack(side='left', padx=(10, 0))
+        self.entry_tk_slave.bind("<KeyRelease>", lambda _e: self._update_slave_hint(self.entry_tk_slave, self.lbl_tk_slave_hint))
 
         # Имя устройства (опционально)
         name_frame = ttk.Frame(params_frame)
@@ -103,6 +306,13 @@ class AsyncApp:
         self.btn_tk = ttk.Button(control_frame, text="🔍 Запустить проверку TK", 
                                 command=self.start_tk_check)
         self.btn_tk.pack(side='left', padx=5)
+
+        self.btn_tk_copy = ttk.Button(
+            control_frame,
+            text="📋 Копировать отчёт",
+            command=lambda: self._copy_text_report(self.result_tk, "TK")
+        )
+        self.btn_tk_copy.pack(side='left', padx=5)
         
         self.status_lbl_tk = ttk.Label(control_frame, text="⚪", font=("Segoe UI Emoji", 14))
         self.status_lbl_tk.pack(side='left', padx=10)
@@ -115,11 +325,33 @@ class AsyncApp:
         self.lbl_progress_tk = ttk.Label(progress_frame, text="Ожидание...", width=40)
         self.lbl_progress_tk.pack(side='left')
 
-        # Результаты
-        self.result_tk = scrolledtext.ScrolledText(frame, height=15, font=("Consolas", 9))
-        self.result_tk.pack(fill='both', expand=True, padx=10, pady=5)
+        self._create_summary_panel(frame, "tk")
+
+        # Результаты (таблица + лог)
+        table_frame = ttk.LabelFrame(frame, text="Сводка по устройствам")
+        table_frame.pack(fill='x', padx=10, pady=5)
+        self.tree_tk = ttk.Treeview(
+            table_frame,
+            columns=("slave", "status", "sensors", "errors", "time"),
+            show="headings",
+            height=6
+        )
+        for col, title, width in [
+            ("slave", "Slave", 80),
+            ("status", "Статус", 80),
+            ("sensors", "Датчики", 90),
+            ("errors", "Ошибка", 280),
+            ("time", "Время", 100),
+        ]:
+            self.tree_tk.heading(col, text=title)
+            self.tree_tk.column(col, width=width, anchor='center')
+        self.tree_tk.pack(fill='x', padx=5, pady=5)
+
+        self.result_tk = scrolledtext.ScrolledText(frame, height=10, font=("Consolas", 9))
+        self.result_tk.pack(fill='both', expand=True, padx=10, pady=(0, 5))
         self.result_tk.config(state='disabled')
 
+        self._update_slave_hint(self.entry_tk_slave, self.lbl_tk_slave_hint)
         self._update_status_indicator('tk', 'idle')
 
     # ==================== ВКЛАДКА INC_ACC ====================
@@ -155,7 +387,9 @@ class AsyncApp:
         self.entry_inc_slave = ttk.Entry(slave_frame, width=30)
         self.entry_inc_slave.pack(side='left', padx=5)
         self.entry_inc_slave.insert(0, "1,2,3")
-        ttk.Label(slave_frame, text="💡 Формат: 1,2,5-10", font=("Segoe UI", 8), foreground="#666").pack(side='left', padx=(10, 0))
+        self.lbl_inc_slave_hint = ttk.Label(slave_frame, text="💡 Формат: 1,2,5-10", font=("Segoe UI", 8), foreground="#666")
+        self.lbl_inc_slave_hint.pack(side='left', padx=(10, 0))
+        self.entry_inc_slave.bind("<KeyRelease>", lambda _e: self._update_slave_hint(self.entry_inc_slave, self.lbl_inc_slave_hint))
 
         # Имя устройства
         name_frame = ttk.Frame(params_frame)
@@ -172,6 +406,13 @@ class AsyncApp:
         self.btn_inc = ttk.Button(control_frame, text="🔍 Запустить проверку INC_ACC", 
                                  command=self.start_inc_check)
         self.btn_inc.pack(side='left', padx=5)
+
+        self.btn_inc_copy = ttk.Button(
+            control_frame,
+            text="📋 Копировать отчёт",
+            command=lambda: self._copy_text_report(self.result_inc, "INC_ACC")
+        )
+        self.btn_inc_copy.pack(side='left', padx=5)
         
         self.status_lbl_inc = ttk.Label(control_frame, text="⚪", font=("Segoe UI Emoji", 14))
         self.status_lbl_inc.pack(side='left', padx=10)
@@ -184,11 +425,34 @@ class AsyncApp:
         self.lbl_progress_inc = ttk.Label(progress_frame, text="Ожидание...", width=40)
         self.lbl_progress_inc.pack(side='left')
 
-        # Результаты
-        self.result_inc = scrolledtext.ScrolledText(frame, height=15, font=("Consolas", 9))
-        self.result_inc.pack(fill='both', expand=True, padx=10, pady=5)
+        self._create_summary_panel(frame, "inc")
+
+        # Результаты (таблица + лог)
+        table_frame = ttk.LabelFrame(frame, text="Сводка по устройствам")
+        table_frame.pack(fill='x', padx=10, pady=5)
+        self.tree_inc = ttk.Treeview(
+            table_frame,
+            columns=("slave", "status", "x", "y", "error", "time"),
+            show="headings",
+            height=6
+        )
+        for col, title, width in [
+            ("slave", "Slave", 80),
+            ("status", "Статус", 80),
+            ("x", "X", 90),
+            ("y", "Y", 90),
+            ("error", "Ошибка", 250),
+            ("time", "Время", 100),
+        ]:
+            self.tree_inc.heading(col, text=title)
+            self.tree_inc.column(col, width=width, anchor='center')
+        self.tree_inc.pack(fill='x', padx=5, pady=5)
+
+        self.result_inc = scrolledtext.ScrolledText(frame, height=10, font=("Consolas", 9))
+        self.result_inc.pack(fill='both', expand=True, padx=10, pady=(0, 5))
         self.result_inc.config(state='disabled')
 
+        self._update_slave_hint(self.entry_inc_slave, self.lbl_inc_slave_hint)
         self._update_status_indicator('inc', 'idle')
 
     # ==================== ВКЛАДКА MODBUS RAW ====================
@@ -241,7 +505,9 @@ class AsyncApp:
         self.entry_modbus_cells = ttk.Entry(slave_frame, width=15)
         self.entry_modbus_cells.pack(side='left', padx=5)
         self.entry_modbus_cells.insert(0, "0-63")
-        ttk.Label(slave_frame, text="(0-63)", font=("Segoe UI", 8), foreground="#666").pack(side='left', padx=5)
+        self.lbl_modbus_cells_hint = ttk.Label(slave_frame, text="💡 Пример: 0-63 или 10", font=("Segoe UI", 8), foreground="#666")
+        self.lbl_modbus_cells_hint.pack(side='left', padx=5)
+        self.entry_modbus_cells.bind("<KeyRelease>", lambda _e: self._update_cells_hint())
         
         # Имя устройства
         name_frame = ttk.Frame(params_frame)
@@ -258,6 +524,13 @@ class AsyncApp:
         self.btn_modbus_start = ttk.Button(control_frame, text="🔍 Запустить опрос", 
                                         command=self.start_modbus_check)
         self.btn_modbus_start.pack(side='left', padx=5)
+
+        self.btn_modbus_copy = ttk.Button(
+            control_frame,
+            text="📋 Копировать отчёт",
+            command=lambda: self._copy_text_report(self.result_modbus, "Modbus")
+        )
+        self.btn_modbus_copy.pack(side='left', padx=5)
         
         self.btn_modbus_stop = ttk.Button(control_frame, text="⏹ Остановить", 
                                         command=self.stop_modbus_check, state='disabled')
@@ -274,11 +547,33 @@ class AsyncApp:
         self.lbl_progress_modbus = ttk.Label(progress_frame, text="Ожидание...", width=40)
         self.lbl_progress_modbus.pack(side='left')
         
-        # Результаты
-        self.result_modbus = scrolledtext.ScrolledText(frame, height=12, font=("Consolas", 9))
-        self.result_modbus.pack(fill='both', expand=True, padx=10, pady=5)
+        self._create_summary_panel(frame, "modbus")
+
+        # Результаты (таблица + лог)
+        table_frame = ttk.LabelFrame(frame, text="Сводка опроса")
+        table_frame.pack(fill='x', padx=10, pady=5)
+        self.tree_modbus = ttk.Treeview(
+            table_frame,
+            columns=("slave", "status", "read", "errors", "time"),
+            show="headings",
+            height=4
+        )
+        for col, title, width in [
+            ("slave", "Slave", 80),
+            ("status", "Статус", 80),
+            ("read", "Прочитано", 120),
+            ("errors", "Ошибок", 100),
+            ("time", "Время", 100),
+        ]:
+            self.tree_modbus.heading(col, text=title)
+            self.tree_modbus.column(col, width=width, anchor='center')
+        self.tree_modbus.pack(fill='x', padx=5, pady=5)
+
+        self.result_modbus = scrolledtext.ScrolledText(frame, height=9, font=("Consolas", 9))
+        self.result_modbus.pack(fill='both', expand=True, padx=10, pady=(0, 5))
         self.result_modbus.config(state='disabled')
         
+        self._update_cells_hint()
         self._update_status_indicator('modbus', 'idle')
         self._toggle_modbus_fields()  # Инициализация видимости полей
 
@@ -322,12 +617,7 @@ class AsyncApp:
         
         # Парсинг диапазона ячеек
         try:
-            if '-' in cells_str:
-                start_cell, end_cell = map(int, cells_str.split('-'))
-            else:
-                start_cell = end_cell = int(cells_str)
-            if not (0 <= start_cell <= end_cell < 64):
-                raise ValueError
+            start_cell, end_cell = self._parse_cells_input(cells_str)
         except ValueError:
             messagebox.showerror("Ошибка", "Диапазон ячеек: 0-63 (например, '0-63' или '10')")
             return
@@ -337,9 +627,18 @@ class AsyncApp:
         self.cancel_modbus_event.clear()
         
         self._update_status_indicator('modbus', 'running')
+        self._set_summary(
+            "modbus",
+            total=1,
+            success=0,
+            errors=0,
+            running=1,
+            last_run=time.strftime("%H:%M:%S")
+        )
         self.btn_modbus_start.config(state='disabled')
         self.btn_modbus_stop.config(state='normal')
         self.progress_modbus['value'] = 0
+        self._clear_tree(self.tree_modbus)
         self.result_modbus.config(state='normal')
         self.result_modbus.delete('1.0', tk.END)
         self.result_modbus.insert(tk.END, f"🔄 {conn_type.upper()} подключение к {address}:{port} (Slave={slave})...\n")
@@ -377,6 +676,7 @@ class AsyncApp:
                 cancel_event=self.cancel_modbus_event,
                 progress_callback=on_progress
             )
+            self.queue.put(('modbus_data', result))
             self.queue.put(('modbus_result', modbus_checker.format_modbus_result(result)))
             
         except Exception as e:
@@ -434,6 +734,7 @@ class AsyncApp:
         port_str = self.entry_tk_port.get().strip()
         slaves_input = self.entry_tk_slave.get().strip()  # Теперь строка "1,2,5-10"
         device_name = self.entry_tk_name.get().strip() or None
+        slave_ids, invalid_tokens = self._parse_slave_input(slaves_input)
         
         # Валидация
         if not ip:
@@ -448,35 +749,50 @@ class AsyncApp:
         if not slaves_input:
             messagebox.showwarning("Внимание", "Введите хотя бы один Slave ID!")
             return
+        if not slave_ids:
+            messagebox.showerror("Ошибка", "Не удалось распознать ни одного корректного Slave ID.")
+            return
+        if invalid_tokens:
+            messagebox.showwarning("Внимание", f"Некоторые значения проигнорированы: {', '.join(invalid_tokens[:5])}")
         
         self.cancel_tk_event.clear()
         self._update_status_indicator('tk', 'running')
+        self._set_summary(
+            "tk",
+            total=len(slave_ids),
+            success=0,
+            errors=0,
+            running=len(slave_ids),
+            last_run=time.strftime("%H:%M:%S")
+        )
         self.btn_tk.config(state='disabled')
         self.progress_tk['value'] = 0
+        self._clear_tree(self.tree_tk)
         self.result_tk.config(state='normal')
         self.result_tk.delete('1.0', tk.END)
-        self.result_tk.insert(tk.END, f"🔄 Подключение к {ip}:{port} (Slave: {slaves_input})...\n")
+        self.result_tk.insert(tk.END, f"🔄 Подключение к {ip}:{port} (Slave: {','.join(map(str, slave_ids))})...\n")
         self.result_tk.config(state='disabled')
         
         threading.Thread(
             target=self._run_tk_check, 
-            args=(ip, port, slaves_input, device_name), 
+            args=(ip, port, slave_ids, device_name), 
             daemon=True, 
             name="TK_Thread"
         ).start()
 
-    def _run_tk_check(self, ip, port, slaves_input, device_name):
+    def _run_tk_check(self, ip, port, slave_ids, device_name):
         try:
             def on_progress(msg, pct):
                 self.queue.put(('tk_progress', msg, pct))
             results = tk_checker.check_tk_manual(
                 ip=ip,
                 port=port,
-                slaves=slaves_input,
+                slaves=slave_ids,
                 device_name=device_name,
                 cancel_event=self.cancel_tk_event,
                 progress_callback=on_progress
             )
+            self.queue.put(('tk_data', results))
             self.queue.put(('tk_result', tk_checker.format_result_for_display(results)))
         except Exception as e:
             self.queue.put(('tk_result', f"❌ Ошибка: {str(e)}"))
@@ -490,6 +806,7 @@ class AsyncApp:
         ip = self.entry_inc_ip.get().strip()
         port_str = self.entry_inc_port.get().strip()
         slaves_input = self.entry_inc_slave.get().strip()
+        slave_ids, invalid_tokens = self._parse_slave_input(slaves_input)
         # angle_str = self.entry_inc_angle.get().strip()
         device_name = self.entry_inc_name.get().strip() or None
         
@@ -505,31 +822,46 @@ class AsyncApp:
         if not slaves_input:
             messagebox.showwarning("Внимание", "Введите хотя бы один Slave ID!")
             return
+        if not slave_ids:
+            messagebox.showerror("Ошибка", "Не удалось распознать ни одного корректного Slave ID.")
+            return
+        if invalid_tokens:
+            messagebox.showwarning("Внимание", f"Некоторые значения проигнорированы: {', '.join(invalid_tokens[:5])}")
         
         self.cancel_inc_event.clear()
         self._update_status_indicator('inc', 'running')
+        self._set_summary(
+            "inc",
+            total=len(slave_ids),
+            success=0,
+            errors=0,
+            running=len(slave_ids),
+            last_run=time.strftime("%H:%M:%S")
+        )
         self.btn_inc.config(state='disabled')
         self.progress_inc['value'] = 0
+        self._clear_tree(self.tree_inc)
         self.result_inc.config(state='normal')
         self.result_inc.delete('1.0', tk.END)
-        self.result_inc.insert(tk.END, f"🔄 Подключение к {ip}:{port} (Slave: {slaves_input}) ...\n")
+        self.result_inc.insert(tk.END, f"🔄 Подключение к {ip}:{port} (Slave: {','.join(map(str, slave_ids))}) ...\n")
         self.result_inc.config(state='disabled')
         
         threading.Thread(
             target=self._run_inc_check,
-            args=(ip, port, slaves_input, device_name),
+            args=(ip, port, slave_ids, device_name),
             daemon=True, name="INC_Thread"
         ).start()
 
-    def _run_inc_check(self, ip, port, slaves_input, device_name):
+    def _run_inc_check(self, ip, port, slave_ids, device_name):
         try:
             def on_progress(msg, pct):
                 self.queue.put(('inc_progress', msg, pct))
             results = inc_checker.check_inc_manual(
-                ip=ip, port=port, slaves=slaves_input, 
+                ip=ip, port=port, slaves=slave_ids, 
                 device_name=device_name, cancel_event=self.cancel_inc_event,
                 progress_callback=on_progress
             )
+            self.queue.put(('inc_data', results))
             self.queue.put(('inc_result', inc_checker.format_inc_result(results)))
         except Exception as e:
             self.queue.put(('inc_result', f"❌ Ошибка: {str(e)}"))
@@ -550,6 +882,12 @@ class AsyncApp:
                     self.result_tk.insert(tk.END, event[1] + "\n")
                     self.result_tk.see(tk.END)
                     self.result_tk.config(state='disabled')
+                elif etype == 'tk_data':
+                    results = event[1]
+                    self._populate_tk_tree(results)
+                    total = len(results)
+                    success = sum(1 for r in results if r.get("success"))
+                    self._set_summary('tk', total=total, success=success, errors=max(total - success, 0), running=0)
                 elif etype == 'tk_progress':
                     if hasattr(self, 'progress_tk'):
                         self.progress_tk['value'] = event[2]
@@ -570,6 +908,12 @@ class AsyncApp:
                     self.result_inc.insert(tk.END, event[1] + "\n")
                     self.result_inc.see(tk.END)
                     self.result_inc.config(state='disabled')
+                elif etype == 'inc_data':
+                    results = event[1]
+                    self._populate_inc_tree(results)
+                    total = len(results)
+                    success = sum(1 for r in results if r.get("success"))
+                    self._set_summary('inc', total=total, success=success, errors=max(total - success, 0), running=0)
                 elif etype == 'inc_progress':
                     if hasattr(self, 'progress_inc'):
                         self.progress_inc['value'] = event[2]
@@ -590,6 +934,16 @@ class AsyncApp:
                     self.result_modbus.insert(tk.END, event[1] + "\n")
                     self.result_modbus.see(tk.END)
                     self.result_modbus.config(state='disabled')
+                elif etype == 'modbus_data':
+                    result = event[1]
+                    self._populate_modbus_tree(result)
+                    self._set_summary(
+                        'modbus',
+                        total=1,
+                        success=1 if result.get("success") else 0,
+                        errors=0 if result.get("success") else 1,
+                        running=0
+                    )
                 elif etype == 'modbus_progress':
                     if hasattr(self, 'progress_modbus'):
                         self.progress_modbus['value'] = event[2]
