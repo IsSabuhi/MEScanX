@@ -36,7 +36,7 @@ while True:
     try:
         Number_port = str(input("Введите номер порта: ")) 
         IP = str(input("Айпи: ")) # Арес сервера 
-        PORT = 8080
+        PORT = 8084
         slave = (int(input("Введите slave/адрес устройства: ")))
         TIMEOUT = 5 
         error_check = 0

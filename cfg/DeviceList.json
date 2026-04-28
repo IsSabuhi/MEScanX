@@ -203,7 +203,7 @@
       "project_number": "4.TK.1",
       "q_a": "17",
       "moxaname": "MOXA_3",
-      "moxaip": "10.8.4.105",
+      "moxaip": "127.0.0.1",
       "port": "8081",
       "slave": "1",
       "registers": [
@@ -361,7 +361,7 @@
       "project_number": "4.TK.2",
       "q_a": "17",
       "moxaname": "MOXA_3",
-      "moxaip": "10.8.4.105",
+      "moxaip": "127.0.0.1",
       "port": "8081",
       "slave": "2",
       "registers": [
@@ -519,7 +519,7 @@
       "project_number": "4.TK.3",
       "q_a": "19",
       "moxaname": "MOXA_3",
-      "moxaip": "10.8.4.105",
+      "moxaip": "127.0.0.1",
       "port": "8081",
       "slave": "3",
       "registers": [
