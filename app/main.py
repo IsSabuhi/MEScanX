@@ -53,6 +53,7 @@ class AsyncApp:
         self.setup_tk_tab()
         self.setup_inc_tab()
         self.setup_modbus_tab()
+        self.setup_about_tab()
         self.process_queue()
 
     def _parse_slave_input(self, slave_input: str):
@@ -251,6 +252,59 @@ class AsyncApp:
                 time.strftime("%H:%M:%S", time.localtime(result.get("timestamp", time.time())))
             )
         )
+
+    # ==================== ВКЛАДКА О ПРОГРАММЕ ====================
+    def setup_about_tab(self):
+        frame = ttk.Frame(self.notebook)
+        self.notebook.add(frame, text='ℹ️ О программе')
+
+        title = ttk.Label(
+            frame,
+            text="Devices_Checker — справка оператора",
+            font=("Segoe UI", 12, "bold")
+        )
+        title.pack(anchor='w', padx=12, pady=(10, 4))
+
+        info = scrolledtext.ScrolledText(frame, height=22, font=("Consolas", 10), wrap='word')
+        info.pack(fill='both', expand=True, padx=12, pady=6)
+
+        help_text = (
+            "Назначение:\n"
+            "  Приложение предназначено для ручной проверки устройств по Modbus.\n"
+            "  Опрос выполняется по параметрам, которые оператор вводит в интерфейсе.\n\n"
+            "Вкладки:\n"
+            "  1) Проверка TK\n"
+            "     - чтение статуса и датчиков температуры;\n"
+            "     - поддержка списка Slave ID (например: 1,2,5-10).\n\n"
+            "  2) Проверка INC_ACC\n"
+            "     - чтение X/Y из 4 регистров;\n"
+            "     - поддержка нескольких Slave ID.\n\n"
+            "  3) ACC - TCP/COM\n"
+            "     - raw-опрос по TCP или COM;\n"
+            "     - диапазон ячеек 0-63;\n"
+            "     - вывод статистики и ошибок чтения.\n\n"
+            "Как пользоваться:\n"
+            "  - заполните IP/Port (или COM/baudrate);\n"
+            "  - введите Slave ID (формат: 1,2,5-10);\n"
+            "  - нажмите кнопку запуска и дождитесь завершения.\n\n"
+            "Подсказки:\n"
+            "  - ✅: данные получены корректно;\n"
+            "  - ⚠️: частичные данные или предупреждение;\n"
+            "  - ❌: ошибка подключения/чтения.\n\n"
+            "Полезно:\n"
+            "  - таблица показывает краткую сводку по устройствам;\n"
+            "  - кнопка \"Копировать отчёт\" копирует подробный лог в буфер.\n"
+        )
+        info.insert(tk.END, help_text)
+        info.config(state='disabled')
+
+        actions = ttk.Frame(frame)
+        actions.pack(fill='x', padx=12, pady=(0, 10))
+        ttk.Button(
+            actions,
+            text="📋 Копировать справку",
+            command=lambda: self._copy_text_report(info, "О программе")
+        ).pack(side='left')
 
     # ==================== ВКЛАДКА TK ====================
     def setup_tk_tab(self):
