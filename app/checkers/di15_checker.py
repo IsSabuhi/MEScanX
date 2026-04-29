@@ -14,7 +14,6 @@ def run_di15_check(
 ) -> dict:
     """
     Базовый каркас проверки DI15.
-    Замените шаги ниже на реальную логику опроса вашего устройства.
     """
     if device_name is None:
         device_name = "DI15_Device"
@@ -55,7 +54,6 @@ def run_di15_check(
         "slave": slave,
         "started_at": started_at,
         "timestamp": int(time.time()),
-        # Пример поля для будущих данных DI15.
         "data": {},
     }
 
