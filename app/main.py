@@ -44,6 +44,9 @@ class AsyncApp:
         self.status_modbus = None 
         self.summary_labels = {}
         self.summary_state = {}
+        self.last_tk_results = []
+        self.last_inc_results = []
+        self.last_modbus_result = None
 
         style = ttk.Style()
         style.theme_use('clam')
@@ -208,6 +211,55 @@ class AsyncApp:
         self.root.update_idletasks()
         messagebox.showinfo("Копирование", f"Отчёт {report_name} скопирован в буфер обмена.")
 
+    def _autofit_sheet(self, sheet, min_width: int = 10, max_width: int = 100):
+        for column_cells in sheet.columns:
+            try:
+                max_len = max(len(str(cell.value)) if cell.value is not None else 0 for cell in column_cells)
+            except ValueError:
+                max_len = min_width
+            width = min(max(max_len + 2, min_width), max_width)
+            sheet.column_dimensions[get_column_letter(column_cells[0].column)].width = width
+
+    def _build_base_export_workbook(self, tree, text_widget=None):
+        columns = list(tree["columns"])
+        headers = [tree.heading(col).get("text", col) for col in columns]
+        rows = [tree.item(item_id, "values") for item_id in tree.get_children()]
+
+        log_text = ""
+        if text_widget is not None:
+            log_text = text_widget.get("1.0", tk.END).strip()
+
+        workbook = Workbook()
+        summary_sheet = workbook.active
+        summary_sheet.title = "Сводка"
+
+        if headers:
+            summary_sheet.append(headers)
+            for cell in summary_sheet[1]:
+                cell.font = Font(bold=True)
+        for row in rows:
+            summary_sheet.append(list(row))
+        self._autofit_sheet(summary_sheet, max_width=60)
+
+        if log_text:
+            log_sheet = workbook.create_sheet("Лог")
+            log_sheet["A1"] = "Подробный лог"
+            log_sheet["A1"].font = Font(bold=True)
+            for line_idx, line in enumerate(log_text.splitlines(), start=2):
+                log_sheet.cell(row=line_idx, column=1, value=line)
+            self._autofit_sheet(log_sheet, max_width=120)
+
+        return workbook, rows, log_text
+
+    def _select_export_path(self, report_name: str):
+        default_name = f"{report_name}_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"
+        return filedialog.asksaveasfilename(
+            title=f"Сохранить отчёт {report_name}",
+            defaultextension=".xlsx",
+            initialfile=default_name,
+            filetypes=[("Excel Workbook", "*.xlsx")]
+        )
+
     def _export_tree_to_excel(self, tree, report_name: str, text_widget=None):
         """Экспортирует сводную таблицу и лог в Excel."""
         if not OPENPYXL_AVAILABLE:
@@ -217,60 +269,207 @@ class AsyncApp:
             )
             return
 
-        columns = list(tree["columns"])
-        headers = [tree.heading(col).get("text", col) for col in columns]
-        rows = [tree.item(item_id, "values") for item_id in tree.get_children()]
-
-        log_text = ""
-        if text_widget is not None:
-            log_text = text_widget.get("1.0", tk.END).strip()
+        workbook, rows, log_text = self._build_base_export_workbook(tree, text_widget)
 
         if not rows and not log_text:
             messagebox.showinfo("Экспорт", f"Нет данных для экспорта ({report_name}).")
             return
 
-        default_name = f"{report_name}_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"
-        file_path = filedialog.asksaveasfilename(
-            title=f"Сохранить отчёт {report_name}",
-            defaultextension=".xlsx",
-            initialfile=default_name,
-            filetypes=[("Excel Workbook", "*.xlsx")]
-        )
+        file_path = self._select_export_path(report_name)
         if not file_path:
             return
 
         try:
-            workbook = Workbook()
-            summary_sheet = workbook.active
-            summary_sheet.title = "Сводка"
-
-            if headers:
-                summary_sheet.append(headers)
-                for cell in summary_sheet[1]:
-                    cell.font = Font(bold=True)
-
-            for row in rows:
-                summary_sheet.append(list(row))
-
-            for idx, col_name in enumerate(headers, start=1):
-                max_len = max(
-                    [len(str(col_name))] + [len(str(row[idx - 1])) for row in rows if len(row) >= idx]
-                )
-                column_letter = get_column_letter(idx)
-                summary_sheet.column_dimensions[column_letter].width = min(max(max_len + 2, 10), 60)
-
-            if log_text:
-                log_sheet = workbook.create_sheet("Лог")
-                log_sheet["A1"] = "Подробный лог"
-                log_sheet["A1"].font = Font(bold=True)
-                for line_idx, line in enumerate(log_text.splitlines(), start=2):
-                    log_sheet.cell(row=line_idx, column=1, value=line)
-                log_sheet.column_dimensions["A"].width = 120
-
             workbook.save(file_path)
             messagebox.showinfo("Экспорт", f"Отчёт сохранён:\n{file_path}")
         except Exception as e:
             messagebox.showerror("Ошибка экспорта", f"Не удалось сохранить Excel:\n{e}")
+
+    def _export_tk_excel(self):
+        if not OPENPYXL_AVAILABLE:
+            self._export_tree_to_excel(self.tree_tk, "TK", self.result_tk)
+            return
+        if not self.last_tk_results:
+            self._export_tree_to_excel(self.tree_tk, "TK", self.result_tk)
+            return
+        try:
+            workbook, _, _ = self._build_base_export_workbook(self.tree_tk, self.result_tk)
+
+            details = workbook.create_sheet("TK_Устройства")
+            details_headers = ["Device", "IP", "Slave", "Success", "Status", "SensorCount", "Time", "Error"]
+            details.append(details_headers)
+            for cell in details[1]:
+                cell.font = Font(bold=True)
+
+            sensors_sheet = workbook.create_sheet("TK_Датчики")
+            sensors_headers = ["Device", "Slave", "Sensor", "Value"]
+            sensors_sheet.append(sensors_headers)
+            for cell in sensors_sheet[1]:
+                cell.font = Font(bold=True)
+
+            errors_sheet = workbook.create_sheet("TK_Ошибки")
+            errors_headers = ["Device", "Slave", "Error"]
+            errors_sheet.append(errors_headers)
+            for cell in errors_sheet[1]:
+                cell.font = Font(bold=True)
+
+            for res in self.last_tk_results:
+                device = res.get("Device") or res.get("device") or "Unknown"
+                slave = self._extract_slave_from_name(device)
+                ts = res.get("Time")
+                details.append([
+                    device,
+                    res.get("IP", "—"),
+                    slave,
+                    "yes" if res.get("success") else "no",
+                    res.get("Status", "—"),
+                    res.get("SensorCount", 0),
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else "—",
+                    res.get("error", "")
+                ])
+
+                sensors = res.get("Sensors", {}) if isinstance(res.get("Sensors"), dict) else {}
+                for sensor_name, sensor_value in sensors.items():
+                    sensors_sheet.append([device, slave, sensor_name, sensor_value])
+
+                if res.get("error"):
+                    errors_sheet.append([device, slave, res.get("error")])
+
+            self._autofit_sheet(details, max_width=80)
+            self._autofit_sheet(sensors_sheet, max_width=80)
+            self._autofit_sheet(errors_sheet, max_width=120)
+
+            file_path = self._select_export_path("TK_Detailed")
+            if not file_path:
+                return
+            workbook.save(file_path)
+            messagebox.showinfo("Экспорт", f"Подробный отчёт TK сохранён:\n{file_path}")
+        except Exception as e:
+            messagebox.showerror("Ошибка экспорта", f"Не удалось сохранить подробный отчёт TK:\n{e}")
+
+    def _export_inc_excel(self):
+        if not OPENPYXL_AVAILABLE:
+            self._export_tree_to_excel(self.tree_inc, "INC_ACC", self.result_inc)
+            return
+        if not self.last_inc_results:
+            self._export_tree_to_excel(self.tree_inc, "INC_ACC", self.result_inc)
+            return
+        try:
+            workbook, _, _ = self._build_base_export_workbook(self.tree_inc, self.result_inc)
+
+            details = workbook.create_sheet("INC_Устройства")
+            headers = [
+                "Device", "IP", "Slave", "Success",
+                "RawX", "RawY", "RotX", "RotY", "MeasureX", "MeasureY",
+                "Angle", "Time", "Error"
+            ]
+            details.append(headers)
+            for cell in details[1]:
+                cell.font = Font(bold=True)
+
+            for res in self.last_inc_results:
+                raw = res.get("raw", {}) if isinstance(res.get("raw"), dict) else {}
+                rot = res.get("rotated", {}) if isinstance(res.get("rotated"), dict) else {}
+                measure = res.get("measure", {}) if isinstance(res.get("measure"), dict) else {}
+                ts = res.get("timestamp")
+                details.append([
+                    res.get("device", "Unknown"),
+                    res.get("ip", "—"),
+                    res.get("slave", "—"),
+                    "yes" if res.get("success") else "no",
+                    raw.get("x", "—"),
+                    raw.get("y", "—"),
+                    rot.get("x", "—"),
+                    rot.get("y", "—"),
+                    measure.get("x", "—"),
+                    measure.get("y", "—"),
+                    res.get("angle", 0),
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else "—",
+                    res.get("error", "")
+                ])
+
+            self._autofit_sheet(details, max_width=80)
+            file_path = self._select_export_path("INC_ACC_Detailed")
+            if not file_path:
+                return
+            workbook.save(file_path)
+            messagebox.showinfo("Экспорт", f"Подробный отчёт INC_ACC сохранён:\n{file_path}")
+        except Exception as e:
+            messagebox.showerror("Ошибка экспорта", f"Не удалось сохранить подробный отчёт INC_ACC:\n{e}")
+
+    def _export_modbus_excel(self):
+        if not OPENPYXL_AVAILABLE:
+            self._export_tree_to_excel(self.tree_modbus, "Modbus", self.result_modbus)
+            return
+        if not self.last_modbus_result:
+            self._export_tree_to_excel(self.tree_modbus, "Modbus", self.result_modbus)
+            return
+        try:
+            workbook, _, _ = self._build_base_export_workbook(self.tree_modbus, self.result_modbus)
+            result = self.last_modbus_result
+            stats = result.get("statistics", {}) if isinstance(result.get("statistics"), dict) else {}
+            x_stats = stats.get("x", {}) if isinstance(stats.get("x"), dict) else {}
+            y_stats = stats.get("y", {}) if isinstance(stats.get("y"), dict) else {}
+            read_range = result.get("read_range", {}) if isinstance(result.get("read_range"), dict) else {}
+
+            details = workbook.create_sheet("Modbus_Детали")
+            details_headers = [
+                "Device", "Connection", "Slave", "Success",
+                "StartCell", "EndCell", "ExpectedValues",
+                "ReadX", "ReadY", "X_min", "X_max", "X_avg", "Y_min", "Y_max", "Y_avg",
+                "Timestamp"
+            ]
+            details.append(details_headers)
+            for cell in details[1]:
+                cell.font = Font(bold=True)
+            details.append([
+                result.get("device", "Unknown"),
+                result.get("connection", "—"),
+                result.get("slave", "—"),
+                "yes" if result.get("success") else "no",
+                read_range.get("start_cell", "—"),
+                read_range.get("end_cell", "—"),
+                result.get("expected_values", "—"),
+                x_stats.get("count", 0),
+                y_stats.get("count", 0),
+                x_stats.get("min", "—"),
+                x_stats.get("max", "—"),
+                x_stats.get("avg", "—"),
+                y_stats.get("min", "—"),
+                y_stats.get("max", "—"),
+                y_stats.get("avg", "—"),
+                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(result.get("timestamp", time.time())))
+            ])
+            self._autofit_sheet(details, max_width=80)
+
+            errors_sheet = workbook.create_sheet("Modbus_Ошибки")
+            errors_sheet.append(["Error"])
+            errors_sheet["A1"].font = Font(bold=True)
+            for err in result.get("errors", []):
+                errors_sheet.append([err])
+            self._autofit_sheet(errors_sheet, max_width=120)
+
+            values_sheet = workbook.create_sheet("Modbus_Значения")
+            values_sheet.append(["Index", "X", "Y"])
+            for cell in values_sheet[1]:
+                cell.font = Font(bold=True)
+            raw_values = result.get("raw_values", {}) if isinstance(result.get("raw_values"), dict) else {}
+            x_vals = raw_values.get("x", []) if isinstance(raw_values.get("x"), list) else []
+            y_vals = raw_values.get("y", []) if isinstance(raw_values.get("y"), list) else []
+            max_len = max(len(x_vals), len(y_vals))
+            for idx in range(max_len):
+                x_val = x_vals[idx] if idx < len(x_vals) else None
+                y_val = y_vals[idx] if idx < len(y_vals) else None
+                values_sheet.append([idx, x_val, y_val])
+            self._autofit_sheet(values_sheet, max_width=30)
+
+            file_path = self._select_export_path("Modbus_Detailed")
+            if not file_path:
+                return
+            workbook.save(file_path)
+            messagebox.showinfo("Экспорт", f"Подробный отчёт Modbus сохранён:\n{file_path}")
+        except Exception as e:
+            messagebox.showerror("Ошибка экспорта", f"Не удалось сохранить подробный отчёт Modbus:\n{e}")
 
     def _clear_tree(self, tree):
         for item in tree.get_children():
@@ -463,7 +662,7 @@ class AsyncApp:
         self.btn_tk_export = ttk.Button(
             control_frame,
             text="📊 Экспорт Excel",
-            command=lambda: self._export_tree_to_excel(self.tree_tk, "TK", self.result_tk)
+            command=self._export_tk_excel
         )
         self.btn_tk_export.pack(side='left', padx=5)
         
@@ -569,7 +768,7 @@ class AsyncApp:
         self.btn_inc_export = ttk.Button(
             control_frame,
             text="📊 Экспорт Excel",
-            command=lambda: self._export_tree_to_excel(self.tree_inc, "INC_ACC", self.result_inc)
+            command=self._export_inc_excel
         )
         self.btn_inc_export.pack(side='left', padx=5)
         
@@ -693,7 +892,7 @@ class AsyncApp:
         self.btn_modbus_export = ttk.Button(
             control_frame,
             text="📊 Экспорт Excel",
-            command=lambda: self._export_tree_to_excel(self.tree_modbus, "Modbus", self.result_modbus)
+            command=self._export_modbus_excel
         )
         self.btn_modbus_export.pack(side='left', padx=5)
         
@@ -803,6 +1002,7 @@ class AsyncApp:
         self.btn_modbus_start.config(state='disabled')
         self.btn_modbus_stop.config(state='normal')
         self.progress_modbus['value'] = 0
+        self.last_modbus_result = None
         self._clear_tree(self.tree_modbus)
         self.result_modbus.config(state='normal')
         self.result_modbus.delete('1.0', tk.END)
@@ -932,6 +1132,7 @@ class AsyncApp:
         )
         self.btn_tk.config(state='disabled')
         self.progress_tk['value'] = 0
+        self.last_tk_results = []
         self._clear_tree(self.tree_tk)
         self.result_tk.config(state='normal')
         self.result_tk.delete('1.0', tk.END)
@@ -1005,6 +1206,7 @@ class AsyncApp:
         )
         self.btn_inc.config(state='disabled')
         self.progress_inc['value'] = 0
+        self.last_inc_results = []
         self._clear_tree(self.tree_inc)
         self.result_inc.config(state='normal')
         self.result_inc.delete('1.0', tk.END)
@@ -1049,6 +1251,7 @@ class AsyncApp:
                     self.result_tk.config(state='disabled')
                 elif etype == 'tk_data':
                     results = event[1]
+                    self.last_tk_results = results
                     self._populate_tk_tree(results)
                     total = len(results)
                     success = sum(1 for r in results if r.get("success"))
@@ -1075,6 +1278,7 @@ class AsyncApp:
                     self.result_inc.config(state='disabled')
                 elif etype == 'inc_data':
                     results = event[1]
+                    self.last_inc_results = results
                     self._populate_inc_tree(results)
                     total = len(results)
                     success = sum(1 for r in results if r.get("success"))
@@ -1101,6 +1305,7 @@ class AsyncApp:
                     self.result_modbus.config(state='disabled')
                 elif etype == 'modbus_data':
                     result = event[1]
+                    self.last_modbus_result = result
                     self._populate_modbus_tree(result)
                     self._set_summary(
                         'modbus',

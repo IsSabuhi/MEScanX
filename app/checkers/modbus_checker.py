@@ -267,6 +267,7 @@ def check_modbus_raw(
     if device_name is None:
         device_name = f"MODBUS@{address}"
     
+    expected_values = (end_cell - start_cell + 1) * VALUES_PER_CELL
     result = {
         "device": device_name,
         "connection": f"{connection_type.upper()}:{address}:{port}",
@@ -274,6 +275,12 @@ def check_modbus_raw(
         "success": False,
         "errors": [],
         "statistics": {},
+        "read_range": {
+            "start_cell": start_cell,
+            "end_cell": end_cell
+        },
+        "expected_values": expected_values,
+        "raw_values": {"x": [], "y": []},
         "timestamp": time.time()
     }
     
@@ -318,12 +325,20 @@ def check_modbus_raw(
                 "y": calculate_statistics(read_result["y"]),
                 "total_read": len(read_result["x"])
             }
+            result["raw_values"] = {
+                "x": read_result.get("x", []),
+                "y": read_result.get("y", [])
+            }
         else:
             result["errors"].extend(read_result.get("errors", []))
             result["statistics"] = {
                 "x": calculate_statistics(read_result.get("x", [])),
                 "y": calculate_statistics(read_result.get("y", [])),
                 "total_read": len(read_result.get("x", []))
+            }
+            result["raw_values"] = {
+                "x": read_result.get("x", []),
+                "y": read_result.get("y", [])
             }
         
         if read_result.get("errors"):
