@@ -1,4 +1,4 @@
-from pymodbus.client import ModbusTcpClient as ModbusClient
+from pymodbus.client import ModbusTcpClient, ModbusSerialClient
 from pymodbus.transaction import ModbusRtuFramer
 from pymodbus.exceptions import ModbusException, ConnectionException
 import struct
@@ -10,6 +10,38 @@ import threading
 sys.set_int_max_str_digits(10000)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
+
+
+def _normalize_serial_port(port_name: str) -> str:
+    if port_name.upper().startswith("COM") and not port_name.startswith("\\\\.\\"):
+        return f"\\\\.\\{port_name}"
+    return port_name
+
+
+def _build_client(connection_type: str, address: str, port: int, timeout: int = 2, retries: int = 1):
+    conn_type = (connection_type or "tcp").lower()
+    if conn_type == "com":
+        serial_port = _normalize_serial_port(address)
+        client = ModbusSerialClient(
+            port=serial_port,
+            framer=ModbusRtuFramer,
+            baudrate=port,
+            timeout=timeout,
+            retries=retries,
+            parity="N",
+            stopbits=1,
+            bytesize=8,
+        )
+        return client, f"COM:{address}:{port}"
+
+    client = ModbusTcpClient(
+        host=address,
+        port=port,
+        framer=ModbusRtuFramer,
+        timeout=timeout,
+        retries=retries,
+    )
+    return client, f"TCP:{address}:{port}"
 
 def parse_slave_list(slave_input: str) -> list[int]:
     """
@@ -39,15 +71,16 @@ def parse_slave_list(slave_input: str) -> list[int]:
     
     return sorted(slaves) if slaves else [1]
 
-def read_tk_sensors(ip: str, port: int, slave: int = 1, device_name: str = "TK_Device",
-                    cancel_event: threading.Event = None, progress_callback: callable = None):
+def read_tk_sensors(address: str, port: int, slave: int = 1, device_name: str = "TK_Device",
+                    cancel_event: threading.Event = None, progress_callback: callable = None,
+                    connection_type: str = "tcp"):
     """Чтение данных с термокосы TKL Modbus по заданным параметрам"""
     client = None
     try:
-        client = ModbusClient(
-            host=ip, 
-            port=port, 
-            framer=ModbusRtuFramer,
+        client, connection_label = _build_client(
+            connection_type=connection_type,
+            address=address,
+            port=port,
             timeout=2,
             retries=1
         )
@@ -56,14 +89,14 @@ def read_tk_sensors(ip: str, port: int, slave: int = 1, device_name: str = "TK_D
             return {"error": "Операция отменена пользователем", "success": False}
         
         if not client.connect():
-            logger.error(f"Не удалось подключиться к {ip}:{port}")
-            return {"error": f"Connection timeout: {ip}:{port}", "success": False}
+            logger.error(f"Не удалось подключиться к {connection_label}")
+            return {"error": f"Connection timeout: {connection_label}", "success": False}
             
         if cancel_event and cancel_event.is_set():
             client.close()
             return {"error": "Операция отменена пользователем", "success": False}
             
-        logger.info(f"Подключено к устройству {device_name} ({ip}:{port})")
+        logger.info(f"Подключено к устройству {device_name} ({connection_label})")
         
         device_info = read_device_info(client, slave, cancel_event)
         if cancel_event and cancel_event.is_set():
@@ -80,7 +113,16 @@ def read_tk_sensors(ip: str, port: int, slave: int = 1, device_name: str = "TK_D
         if status != 3:
             logger.warning(f"Устройство не готово. Статус: {status}")
             client.close()
-            return {"status": status, "device": device_name, "sensors": {}, "success": True}
+            return {
+                "Time": int(time.time()),
+                "Device": device_name,
+                "Connection": connection_label,
+                "IP": connection_label,
+                "Status": status,
+                "SensorCount": 0,
+                "Sensors": {},
+                "success": True
+            }
         
         sensor_data = read_sensor_data(client, slave, device_info['sensor_count'], cancel_event, progress_callback)
         
@@ -93,7 +135,8 @@ def read_tk_sensors(ip: str, port: int, slave: int = 1, device_name: str = "TK_D
         return {
             "Time": int(time.time()),
             "Device": device_name,
-            "IP": f"{ip}:{port}",
+            "Connection": connection_label,
+            "IP": connection_label,
             "Status": status,
             "SensorCount": device_info['sensor_count'],
             "Sensors": sensor_data,
@@ -184,9 +227,10 @@ def read_sensor_data(client, slave, sensor_count, cancel_event=None, progress_ca
     return sensor_data
 
 
-def check_tk_manual(ip: str, port: int, slaves: list[int] | str = 1, 
-                    device_name: str = None, cancel_event: threading.Event = None, 
-                    progress_callback: callable = None):
+def check_tk_manual(ip: str = None, port: int = 502, slaves: list[int] | str = 1,
+                    device_name: str = None, cancel_event: threading.Event = None,
+                    progress_callback: callable = None, connection_type: str = "tcp",
+                    address: str = None):
     """
     Проверка TK-устройства(ий) по заданным параметрам.
     slaves: int, list[int] или строка "1,2,5-10"
@@ -199,11 +243,12 @@ def check_tk_manual(ip: str, port: int, slaves: list[int] | str = 1,
     else:
         slave_list = list(slaves)
     
-    if not ip or not port or not slave_list:
-        return [{"error": "IP, Port и хотя бы один Slave ID обязательны", "success": False}]
+    address = address or ip
+    if not address or not port or not slave_list:
+        return [{"error": "Address, Port и хотя бы один Slave ID обязательны", "success": False}]
     
     if device_name is None:
-        device_name = f"TK@{ip}:{port}"
+        device_name = f"TK@{address}:{port}"
     
     results = []
     total_slaves = len(slave_list)
@@ -223,12 +268,13 @@ def check_tk_manual(ip: str, port: int, slaves: list[int] | str = 1,
                 progress_callback(f"Slave {slave}: {current}/{total}", overall)
         
         result = read_tk_sensors(
-            ip=ip,
+            address=address,
             port=port,
             slave=slave,
             device_name=slave_device_name,
             cancel_event=cancel_event,
-            progress_callback=on_sensor_progress
+            progress_callback=on_sensor_progress,
+            connection_type=connection_type
         )
         
         if result:
@@ -251,7 +297,8 @@ def format_result_for_display(results):
     
     for res in results:
         if res.get("success"):
-            output.append(f"✅ {res['Device']} ({res.get('IP', '')}) | Статус: {res['Status']} | Датчиков: {res['SensorCount']}")
+            conn = res.get("Connection") or res.get("IP", "")
+            output.append(f"✅ {res['Device']} ({conn}) | Статус: {res['Status']} | Датчиков: {res['SensorCount']}")
             output.append(f"{time.strftime('%H:%M:%S', time.localtime(res['Time']))}")
             # Показываем первые 10 датчиков
             for sensor, value in list(res['Sensors'].items()):

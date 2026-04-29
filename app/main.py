@@ -32,7 +32,8 @@ class AsyncApp:
 
         self.tab_names = {
             'tk': '📊 Проверка TK',
-            'inc': '📈 Проверка INC_ACC'
+            'inc': '📈 Проверка INC_ACC',
+            'di15': '🧩 DI15'
         }
 
         self.queue = queue.Queue()
@@ -42,6 +43,7 @@ class AsyncApp:
         self.status_tk = None
         self.status_inc = None
         self.status_modbus = None 
+        self.status_di15 = None
         self.summary_labels = {}
         self.summary_state = {}
         self.last_tk_results = []
@@ -75,6 +77,7 @@ class AsyncApp:
         self.setup_tk_tab()
         self.setup_inc_tab()
         self.setup_modbus_tab()
+        self.setup_di15_tab()
         self.process_queue()
 
     def _parse_slave_input(self, slave_input: str):
@@ -484,6 +487,7 @@ class AsyncApp:
         for res in results:
             success = bool(res.get("success"))
             device_name = res.get("Device") or res.get("device") or "Unknown"
+            connection = res.get("Connection") or res.get("IP") or "—"
             sensors = res.get("Sensors", {})
             error_text = res.get("error", "")
             event_time = res.get("Time")
@@ -493,6 +497,7 @@ class AsyncApp:
                 tk.END,
                 values=(
                     self._extract_slave_from_name(device_name),
+                    connection,
                     "✅" if success else "❌",
                     len(sensors) if isinstance(sensors, dict) else 0,
                     error_text if error_text else "—",
@@ -505,11 +510,13 @@ class AsyncApp:
         for res in results:
             success = bool(res.get("success"))
             measure = res.get("measure", {})
+            connection = f"{(res.get('connection_type') or 'tcp').upper()}:{res.get('ip', '—')}"
             self.tree_inc.insert(
                 "",
                 tk.END,
                 values=(
                     res.get("slave", "—"),
+                    connection,
                     "✅" if success else "❌",
                     measure.get("x", "—"),
                     measure.get("y", "—"),
@@ -604,23 +611,42 @@ class AsyncApp:
         self.frame_tk = frame
         self.notebook.add(frame, text='📋 Проверка TK')
 
+        # Выбор типа подключения
+        conn_frame = ttk.LabelFrame(frame, text="Тип подключения")
+        conn_frame.pack(fill='x', padx=10, pady=5)
+
+        self.tk_conn_type = tk.StringVar(value="tcp")
+        ttk.Radiobutton(
+            conn_frame,
+            text="🌐 TCP/IP",
+            variable=self.tk_conn_type,
+            value="tcp",
+            command=self._toggle_tk_fields
+        ).pack(side='left', padx=20)
+        ttk.Radiobutton(
+            conn_frame,
+            text="🔌 COM-порт",
+            variable=self.tk_conn_type,
+            value="com",
+            command=self._toggle_tk_fields
+        ).pack(side='left', padx=20)
+
         # Панель параметров подключения
         params_frame = ttk.LabelFrame(frame, text="Параметры подключения")
         params_frame.pack(fill='x', padx=10, pady=5)
 
-        # IP адрес
-        ip_frame = ttk.Frame(params_frame)
-        ip_frame.pack(fill='x', padx=5, pady=2)
-        ttk.Label(ip_frame, text="IP адрес:", width=12).pack(side='left')
-        self.entry_tk_ip = ttk.Entry(ip_frame, width=20)
-        self.entry_tk_ip.pack(side='left', padx=5)
-        self.entry_tk_ip.insert(0, "127.0.0.1")
+        # Адрес и порт/скорость
+        addr_frame = ttk.Frame(params_frame)
+        addr_frame.pack(fill='x', padx=5, pady=2)
+        self.lbl_tk_addr = ttk.Label(addr_frame, text="IP адрес:", width=12)
+        self.lbl_tk_addr.pack(side='left')
+        self.entry_tk_addr = ttk.Entry(addr_frame, width=20)
+        self.entry_tk_addr.pack(side='left', padx=5)
+        self.entry_tk_addr.insert(0, "127.0.0.1")
 
-        # Порт
-        port_frame = ttk.Frame(params_frame)
-        port_frame.pack(fill='x', padx=5, pady=2)
-        ttk.Label(port_frame, text="Port:", width=12).pack(side='left')
-        self.entry_tk_port = ttk.Entry(port_frame, width=10)
+        self.lbl_tk_port = ttk.Label(addr_frame, text="Port:", width=12)
+        self.lbl_tk_port.pack(side='left', padx=(15, 0))
+        self.entry_tk_port = ttk.Entry(addr_frame, width=10)
         self.entry_tk_port.pack(side='left', padx=5)
         self.entry_tk_port.insert(0, "502")
 
@@ -704,6 +730,7 @@ class AsyncApp:
         self.result_tk.config(state='disabled')
 
         self._update_slave_hint(self.entry_tk_slave, self.lbl_tk_slave_hint)
+        self._toggle_tk_fields()
         self._update_status_indicator('tk', 'idle')
 
     # ==================== ВКЛАДКА INC_ACC ====================
@@ -712,23 +739,42 @@ class AsyncApp:
         self.frame_inc = frame
         self.notebook.add(frame, text='📋 Проверка INC_ACC')
 
+        # Выбор типа подключения
+        conn_frame = ttk.LabelFrame(frame, text="Тип подключения")
+        conn_frame.pack(fill='x', padx=10, pady=5)
+
+        self.inc_conn_type = tk.StringVar(value="tcp")
+        ttk.Radiobutton(
+            conn_frame,
+            text="🌐 TCP/IP",
+            variable=self.inc_conn_type,
+            value="tcp",
+            command=self._toggle_inc_fields
+        ).pack(side='left', padx=20)
+        ttk.Radiobutton(
+            conn_frame,
+            text="🔌 COM-порт",
+            variable=self.inc_conn_type,
+            value="com",
+            command=self._toggle_inc_fields
+        ).pack(side='left', padx=20)
+
         # Панель параметров (аналогично TK)
         params_frame = ttk.LabelFrame(frame, text="Параметры подключения")
         params_frame.pack(fill='x', padx=10, pady=5)
 
-        # IP адрес
-        ip_frame = ttk.Frame(params_frame)
-        ip_frame.pack(fill='x', padx=5, pady=2)
-        ttk.Label(ip_frame, text="IP адрес:", width=12).pack(side='left')
-        self.entry_inc_ip = ttk.Entry(ip_frame, width=20)
-        self.entry_inc_ip.pack(side='left', padx=5)
-        self.entry_inc_ip.insert(0, "127.0.0.1")
+        # Адрес и порт/скорость
+        addr_frame = ttk.Frame(params_frame)
+        addr_frame.pack(fill='x', padx=5, pady=2)
+        self.lbl_inc_addr = ttk.Label(addr_frame, text="IP адрес:", width=12)
+        self.lbl_inc_addr.pack(side='left')
+        self.entry_inc_addr = ttk.Entry(addr_frame, width=20)
+        self.entry_inc_addr.pack(side='left', padx=5)
+        self.entry_inc_addr.insert(0, "127.0.0.1")
 
-        # Порт
-        port_frame = ttk.Frame(params_frame)
-        port_frame.pack(fill='x', padx=5, pady=2)
-        ttk.Label(port_frame, text="Port:", width=12).pack(side='left')
-        self.entry_inc_port = ttk.Entry(port_frame, width=10)
+        self.lbl_inc_port = ttk.Label(addr_frame, text="Port:", width=12)
+        self.lbl_inc_port.pack(side='left', padx=(15, 0))
+        self.entry_inc_port = ttk.Entry(addr_frame, width=10)
         self.entry_inc_port.pack(side='left', padx=5)
         self.entry_inc_port.insert(0, "8081")
 
@@ -811,7 +857,67 @@ class AsyncApp:
         self.result_inc.config(state='disabled')
 
         self._update_slave_hint(self.entry_inc_slave, self.lbl_inc_slave_hint)
+        self._toggle_inc_fields()
         self._update_status_indicator('inc', 'idle')
+
+    def _toggle_tk_fields(self):
+        """Переключает подписи полей TK для TCP/COM."""
+        conn = self.tk_conn_type.get()
+        if conn == "tcp":
+            self.lbl_tk_addr.config(text="IP адрес:")
+            self.lbl_tk_port.config(text="Port:")
+            self.entry_tk_addr.delete(0, tk.END)
+            self.entry_tk_addr.insert(0, "127.0.0.1")
+            self.entry_tk_port.delete(0, tk.END)
+            self.entry_tk_port.insert(0, "502")
+        else:
+            self.lbl_tk_addr.config(text="COM-порт:")
+            self.lbl_tk_port.config(text="Скорость:")
+            self.entry_tk_addr.delete(0, tk.END)
+            self.entry_tk_addr.insert(0, "COM3")
+            self.entry_tk_port.delete(0, tk.END)
+            self.entry_tk_port.insert(0, "115200")
+
+    def _toggle_inc_fields(self):
+        """Переключает подписи полей INC_ACC для TCP/COM."""
+        conn = self.inc_conn_type.get()
+        if conn == "tcp":
+            self.lbl_inc_addr.config(text="IP адрес:")
+            self.lbl_inc_port.config(text="Port:")
+            self.entry_inc_addr.delete(0, tk.END)
+            self.entry_inc_addr.insert(0, "127.0.0.1")
+            self.entry_inc_port.delete(0, tk.END)
+            self.entry_inc_port.insert(0, "8081")
+        else:
+            self.lbl_inc_addr.config(text="COM-порт:")
+            self.lbl_inc_port.config(text="Скорость:")
+            self.entry_inc_addr.delete(0, tk.END)
+            self.entry_inc_addr.insert(0, "COM3")
+            self.entry_inc_port.delete(0, tk.END)
+            self.entry_inc_port.insert(0, "115200")
+
+    # ==================== ВКЛАДКА DI15 (КАРКАС) ====================
+    def setup_di15_tab(self):
+        frame = ttk.Frame(self.notebook)
+        self.frame_di15 = frame
+        self.notebook.add(frame, text='🧩 DI15')
+
+        ttk.Label(
+            frame,
+            text="DI15 — каркас вкладки",
+            font=("Segoe UI", 12, "bold")
+        ).pack(anchor='w', padx=12, pady=(12, 6))
+
+        ttk.Label(
+            frame,
+            text="Здесь можно добавить вашу логику опроса и обработки данных.",
+            foreground="#666"
+        ).pack(anchor='w', padx=12)
+
+        placeholder = scrolledtext.ScrolledText(frame, height=16, font=("Consolas", 9))
+        placeholder.pack(fill='both', expand=True, padx=12, pady=10)
+        placeholder.insert(tk.END, "TODO: Реализация DI15\n")
+        placeholder.config(state='disabled')
 
     # ==================== ВКЛАДКА MODBUS RAW ====================
     def setup_modbus_tab(self):
@@ -1092,18 +1198,24 @@ class AsyncApp:
             if hasattr(self, 'frame_modbus'):
                 self.notebook.tab(self.frame_modbus, text=f"{'🔄' if status=='running' else '🔌'} ACC - TCP/COM")
 
+        elif tab == 'di15':
+            self.status_di15 = status
+            if hasattr(self, 'frame_di15'):
+                self.notebook.tab(self.frame_di15, text=f"{'🔄' if status=='running' else '🧩'} DI15")
+
     # ==================== TK: Запуск ====================
     def start_tk_check(self):
         # Получаем параметры
-        ip = self.entry_tk_ip.get().strip()
+        conn_type = self.tk_conn_type.get()
+        address = self.entry_tk_addr.get().strip()
         port_str = self.entry_tk_port.get().strip()
         slaves_input = self.entry_tk_slave.get().strip()  # Теперь строка "1,2,5-10"
         device_name = self.entry_tk_name.get().strip() or None
         slave_ids, invalid_tokens = self._parse_slave_input(slaves_input)
         
         # Валидация
-        if not ip:
-            messagebox.showwarning("Внимание", "Введите IP адрес!")
+        if not address:
+            messagebox.showwarning("Внимание", "Введите адрес устройства!")
             return
         try:
             port = int(port_str)
@@ -1136,27 +1248,29 @@ class AsyncApp:
         self._clear_tree(self.tree_tk)
         self.result_tk.config(state='normal')
         self.result_tk.delete('1.0', tk.END)
-        self.result_tk.insert(tk.END, f"🔄 Подключение к {ip}:{port} (Slave: {','.join(map(str, slave_ids))})...\n")
+        self.result_tk.insert(tk.END, f"🔄 {conn_type.upper()} подключение к {address}:{port} (Slave: {','.join(map(str, slave_ids))})...\n")
         self.result_tk.config(state='disabled')
         
         threading.Thread(
             target=self._run_tk_check, 
-            args=(ip, port, slave_ids, device_name), 
+            args=(conn_type, address, port, slave_ids, device_name), 
             daemon=True, 
             name="TK_Thread"
         ).start()
 
-    def _run_tk_check(self, ip, port, slave_ids, device_name):
+    def _run_tk_check(self, conn_type, address, port, slave_ids, device_name):
         try:
             def on_progress(msg, pct):
                 self.queue.put(('tk_progress', msg, pct))
             results = tk_checker.check_tk_manual(
-                ip=ip,
+                ip=address,
+                address=address,
                 port=port,
                 slaves=slave_ids,
                 device_name=device_name,
                 cancel_event=self.cancel_tk_event,
-                progress_callback=on_progress
+                progress_callback=on_progress,
+                connection_type=conn_type
             )
             self.queue.put(('tk_data', results))
             self.queue.put(('tk_result', tk_checker.format_result_for_display(results)))
@@ -1169,15 +1283,16 @@ class AsyncApp:
     # ==================== INC_ACC: Запуск ====================
     # (Оставляем как было — с конфигом, или тоже можно переделать на ручной ввод)
     def start_inc_check(self):
-        ip = self.entry_inc_ip.get().strip()
+        conn_type = self.inc_conn_type.get()
+        address = self.entry_inc_addr.get().strip()
         port_str = self.entry_inc_port.get().strip()
         slaves_input = self.entry_inc_slave.get().strip()
         slave_ids, invalid_tokens = self._parse_slave_input(slaves_input)
         # angle_str = self.entry_inc_angle.get().strip()
         device_name = self.entry_inc_name.get().strip() or None
         
-        if not ip:
-            messagebox.showwarning("Внимание", "Введите IP адрес!")
+        if not address:
+            messagebox.showwarning("Внимание", "Введите адрес устройства!")
             return
         try:
             port = int(port_str)
@@ -1210,23 +1325,24 @@ class AsyncApp:
         self._clear_tree(self.tree_inc)
         self.result_inc.config(state='normal')
         self.result_inc.delete('1.0', tk.END)
-        self.result_inc.insert(tk.END, f"🔄 Подключение к {ip}:{port} (Slave: {','.join(map(str, slave_ids))}) ...\n")
+        self.result_inc.insert(tk.END, f"🔄 {conn_type.upper()} подключение к {address}:{port} (Slave: {','.join(map(str, slave_ids))}) ...\n")
         self.result_inc.config(state='disabled')
         
         threading.Thread(
             target=self._run_inc_check,
-            args=(ip, port, slave_ids, device_name),
+            args=(conn_type, address, port, slave_ids, device_name),
             daemon=True, name="INC_Thread"
         ).start()
 
-    def _run_inc_check(self, ip, port, slave_ids, device_name):
+    def _run_inc_check(self, conn_type, address, port, slave_ids, device_name):
         try:
             def on_progress(msg, pct):
                 self.queue.put(('inc_progress', msg, pct))
             results = inc_checker.check_inc_manual(
-                ip=ip, port=port, slaves=slave_ids, 
+                ip=address, port=port, slaves=slave_ids,
                 device_name=device_name, cancel_event=self.cancel_inc_event,
-                progress_callback=on_progress
+                progress_callback=on_progress,
+                connection_type=conn_type
             )
             self.queue.put(('inc_data', results))
             self.queue.put(('inc_result', inc_checker.format_inc_result(results)))

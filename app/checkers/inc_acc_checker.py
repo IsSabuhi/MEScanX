@@ -1,4 +1,5 @@
 from pymodbus.client import ModbusTcpClient as ModbusClient
+from pymodbus.client import ModbusSerialClient
 from pymodbus.transaction import ModbusRtuFramer
 from pymodbus.exceptions import ModbusException, ConnectionException
 import struct
@@ -57,23 +58,48 @@ def parse_slave_list(slave_input: str) -> list[int]:
     return sorted(slaves) if slaves else [1]
 
 
-def read_inc_device_manual(ip: str, port: int, slave: int, angle: float = 0,
-                           device_name: str = None, cancel_event: threading.Event = None) -> dict:
+def _create_client(connection_type: str, address: str, port: int):
+    if connection_type == "com":
+        return ModbusSerialClient(
+            port=address,
+            baudrate=port,
+            framer=ModbusRtuFramer,
+            timeout=3
+        )
+    return ModbusClient(
+        host=address,
+        port=port,
+        framer=ModbusRtuFramer,
+        timeout=3,
+        retries=1
+    )
+
+
+def read_inc_device_manual(
+    address: str,
+    port: int,
+    slave: int,
+    angle: float = 0,
+    device_name: str = None,
+    cancel_event: threading.Event = None,
+    connection_type: str = "tcp"
+) -> dict:
     """Чтение данных с одного INC_ACC устройства по заданным параметрам."""
     if device_name is None:
-        device_name = f"INC@{ip}:{port}(S{slave})"
+        device_name = f"INC@{connection_type.upper()}:{address}:{port}(S{slave})"
     
     try:
         if cancel_event and cancel_event.is_set():
             return {"error": "Операция отменена", "success": False, "device": device_name}
         
-        client = ModbusClient(
-            host=ip, port=port, framer=ModbusRtuFramer,
-            timeout=3, retries=1
-        )
+        client = _create_client(connection_type, address, port)
         
         if not client.connect():
-            return {"error": f"Connection failed: {ip}:{port}", "success": False, "device": device_name}
+            return {
+                "error": f"Connection failed: {connection_type.upper()}:{address}:{port}",
+                "success": False,
+                "device": device_name
+            }
         
         if cancel_event and cancel_event.is_set():
             client.close()
@@ -99,7 +125,9 @@ def read_inc_device_manual(ip: str, port: int, slave: int, angle: float = 0,
         return {
             "success": True,
             "device": device_name,
-            "ip": f"{ip}:{port}",
+            "connection_type": connection_type,
+            "address": address,
+            "ip": f"{address}:{port}",
             "slave": slave,
             "raw": {"x": x_raw, "y": y_raw},
             "rotated": {"x": round(x_rot, 2), "y": round(y_rot, 2)},
@@ -115,9 +143,16 @@ def read_inc_device_manual(ip: str, port: int, slave: int, angle: float = 0,
         return {"error": str(e), "success": False, "device": device_name}
 
 
-def check_inc_manual(ip: str, port: int, slaves: str | list[int] = "1", 
-                     angle: float = 0, device_name: str = None,
-                     cancel_event: threading.Event = None, progress_callback: callable = None) -> list[dict]:
+def check_inc_manual(
+    ip: str,
+    port: int,
+    slaves: str | list[int] = "1",
+    angle: float = 0,
+    device_name: str = None,
+    cancel_event: threading.Event = None,
+    progress_callback: callable = None,
+    connection_type: str = "tcp"
+) -> list[dict]:
     """
     Проверка INC_ACC устройств с ручными параметрами.
     slaves: строка "1,2,5-10" или список [1,2,5,6,7,8,9,10]
@@ -128,7 +163,7 @@ def check_inc_manual(ip: str, port: int, slaves: str | list[int] = "1",
         return [{"error": "IP, Port и Slave ID обязательны", "success": False}]
     
     if device_name is None:
-        device_name = f"INC@{ip}:{port}"
+        device_name = f"INC@{connection_type.upper()}:{ip}:{port}"
     
     results = []
     total = len(slave_list)
@@ -142,8 +177,13 @@ def check_inc_manual(ip: str, port: int, slaves: str | list[int] = "1",
         logger.info(f"[{idx+1}/{total}] Опрос {slave_name}...")
         
         result = read_inc_device_manual(
-            ip=ip, port=port, slave=slave, angle=angle,
-            device_name=slave_name, cancel_event=cancel_event
+            address=ip,
+            port=port,
+            slave=slave,
+            angle=angle,
+            device_name=slave_name,
+            cancel_event=cancel_event,
+            connection_type=connection_type
         )
         results.append(result)
         
