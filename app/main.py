@@ -51,6 +51,8 @@ class AsyncApp:
         self.last_tk_results = []
         self.last_inc_results = []
         self.last_modbus_result = None
+        self.last_di15_result = None
+        self.cancel_di15_event = threading.Event()
 
         style = ttk.Style()
         style.theme_use('clam')
@@ -572,6 +574,53 @@ class AsyncApp:
         except Exception as e:
             messagebox.showerror("Ошибка экспорта", f"Не удалось сохранить подробный отчёт Modbus:\n{e}")
 
+    def _export_di15_excel(self):
+        if not OPENPYXL_AVAILABLE:
+            self._export_tree_to_excel(self.tree_di15, "DI15", self.result_di15)
+            return
+        if not self.last_di15_result:
+            self._export_tree_to_excel(self.tree_di15, "DI15", self.result_di15)
+            return
+        try:
+            workbook, _, _ = self._build_base_export_workbook(self.tree_di15, self.result_di15)
+            result = self.last_di15_result if isinstance(self.last_di15_result, dict) else {}
+
+            details = workbook.create_sheet("DI15_Детали")
+            details_headers = ["Success", "Message", "Error", "StartedAt", "Timestamp", "DurationSec"]
+            details.append(details_headers)
+            for cell in details[1]:
+                cell.font = Font(bold=True)
+
+            started_at = result.get("started_at")
+            timestamp = result.get("timestamp")
+            details.append([
+                "yes" if result.get("success") else "no",
+                result.get("message", ""),
+                result.get("error", ""),
+                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started_at)) if started_at else "—",
+                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(timestamp)) if timestamp else "—",
+                result.get("duration_sec", "—"),
+            ])
+            self._autofit_sheet(details, max_width=100)
+
+            steps = result.get("steps", [])
+            if isinstance(steps, list) and steps:
+                steps_sheet = workbook.create_sheet("DI15_Шаги")
+                steps_sheet.append(["#", "Step"])
+                for cell in steps_sheet[1]:
+                    cell.font = Font(bold=True)
+                for idx, step in enumerate(steps, start=1):
+                    steps_sheet.append([idx, str(step)])
+                self._autofit_sheet(steps_sheet, max_width=120)
+
+            file_path = self._select_export_path("DI15_Detailed")
+            if not file_path:
+                return
+            workbook.save(file_path)
+            messagebox.showinfo("Экспорт", f"Подробный отчёт DI15 сохранён:\n{file_path}")
+        except Exception as e:
+            messagebox.showerror("Ошибка экспорта", f"Не удалось сохранить подробный отчёт DI15:\n{e}")
+
     def _clear_tree(self, tree):
         for item in tree.get_children():
             tree.delete(item)
@@ -635,6 +684,22 @@ class AsyncApp:
                 "✅" if result.get("success") else "❌",
                 x_count,
                 len(result.get("errors", [])),
+                time.strftime("%H:%M:%S", time.localtime(result.get("timestamp", time.time())))
+            )
+        )
+
+    def _populate_di15_tree(self, result):
+        self._clear_tree(self.tree_di15)
+        if not isinstance(result, dict):
+            return
+        self.tree_di15.insert(
+            "",
+            tk.END,
+            values=(
+                "✅" if result.get("success") else "❌",
+                result.get("duration_sec", "—"),
+                len(result.get("steps", [])) if isinstance(result.get("steps"), list) else 0,
+                result.get("error", "—") if not result.get("success") else "—",
                 time.strftime("%H:%M:%S", time.localtime(result.get("timestamp", time.time())))
             )
         )
@@ -1034,7 +1099,7 @@ class AsyncApp:
             self.entry_inc_port.delete(0, tk.END)
             self.entry_inc_port.insert(0, "115200")
 
-    # ==================== ВКЛАДКА DI15 (КАРКАС) ====================
+    # ==================== ВКЛАДКА DI15 ====================
     def setup_di15_tab(self):
         frame = ttk.Frame(self.notebook)
         self.frame_di15 = frame
@@ -1052,10 +1117,125 @@ class AsyncApp:
             foreground="#666"
         ).pack(anchor='w', padx=12)
 
-        placeholder = scrolledtext.ScrolledText(frame, height=16, font=("Consolas", 9))
-        placeholder.pack(fill='both', expand=True, padx=12, pady=10)
-        placeholder.insert(tk.END, "TODO: Реализация DI15\n")
-        placeholder.config(state='disabled')
+        params_frame = ttk.LabelFrame(frame, text="Параметры подключения")
+        params_frame.pack(fill='x', padx=10, pady=5)
+
+        conn_frame = ttk.Frame(params_frame)
+        conn_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(conn_frame, text="Тип:", width=12).pack(side='left')
+        self.di15_conn_type = tk.StringVar(value="tcp")
+        ttk.Radiobutton(
+            conn_frame,
+            text="🌐 TCP/IP",
+            variable=self.di15_conn_type,
+            value="tcp",
+            command=self._toggle_di15_fields
+        ).pack(side='left', padx=8)
+        ttk.Radiobutton(
+            conn_frame,
+            text="🔌 COM-порт",
+            variable=self.di15_conn_type,
+            value="com",
+            command=self._toggle_di15_fields
+        ).pack(side='left', padx=8)
+
+        addr_frame = ttk.Frame(params_frame)
+        addr_frame.pack(fill='x', padx=5, pady=2)
+        self.lbl_di15_addr = ttk.Label(addr_frame, text="IP адрес:", width=12)
+        self.lbl_di15_addr.pack(side='left')
+        self.entry_di15_addr = ttk.Entry(addr_frame, width=20)
+        self.entry_di15_addr.pack(side='left', padx=5)
+        self.entry_di15_addr.insert(0, "127.0.0.1")
+        self.lbl_di15_port = ttk.Label(addr_frame, text="Port:", width=12)
+        self.lbl_di15_port.pack(side='left', padx=(15, 0))
+        self.entry_di15_port = ttk.Entry(addr_frame, width=10)
+        self.entry_di15_port.pack(side='left', padx=5)
+        self.entry_di15_port.insert(0, "502")
+
+        slave_frame = ttk.Frame(params_frame)
+        slave_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(slave_frame, text="Slave ID:", width=12).pack(side='left')
+        self.entry_di15_slave = ttk.Entry(slave_frame, width=10)
+        self.entry_di15_slave.pack(side='left', padx=5)
+        self.entry_di15_slave.insert(0, "1")
+        ttk.Label(slave_frame, text="Имя (опц.):", width=12).pack(side='left', padx=(15, 0))
+        self.entry_di15_name = ttk.Entry(slave_frame, width=20)
+        self.entry_di15_name.pack(side='left', padx=5)
+        self.entry_di15_name.insert(0, "DI15_Line")
+
+        control_frame = ttk.Frame(frame)
+        control_frame.pack(fill='x', padx=10, pady=5)
+        self.btn_di15_start = ttk.Button(control_frame, text="🔍 Запустить DI15", command=self.start_di15_check)
+        self.btn_di15_start.pack(side='left', padx=5)
+        self.btn_di15_copy = ttk.Button(
+            control_frame,
+            text="📋 Копировать отчёт",
+            command=lambda: self._copy_text_report(self.result_di15, "DI15")
+        )
+        self.btn_di15_copy.pack(side='left', padx=5)
+        self.btn_di15_export = ttk.Button(
+            control_frame,
+            text="📊 Экспорт Excel",
+            command=self._export_di15_excel
+        )
+        self.btn_di15_export.pack(side='left', padx=5)
+        self.btn_di15_stop = ttk.Button(control_frame, text="⏹ Остановить", command=self.stop_di15_check, state='disabled')
+        self.btn_di15_stop.pack(side='left', padx=5)
+        self.status_lbl_di15 = ttk.Label(control_frame, text="⚪", font=("Segoe UI Emoji", 14))
+        self.status_lbl_di15.pack(side='left', padx=10)
+
+        progress_frame = ttk.Frame(frame)
+        progress_frame.pack(fill='x', padx=10, pady=2)
+        self.progress_di15 = ttk.Progressbar(progress_frame, mode='determinate')
+        self.progress_di15.pack(side='left', fill='x', expand=True, padx=(0, 10))
+        self.lbl_progress_di15 = ttk.Label(progress_frame, text="Ожидание...", width=40)
+        self.lbl_progress_di15.pack(side='left')
+
+        self._create_summary_panel(frame, "di15")
+
+        table_frame = ttk.LabelFrame(frame, text="Сводка DI15")
+        table_frame.pack(fill='x', padx=10, pady=5)
+        self.tree_di15 = ttk.Treeview(
+            table_frame,
+            columns=("status", "duration", "steps", "error", "time"),
+            show="headings",
+            height=4
+        )
+        for col, title, width in [
+            ("status", "Статус", 80),
+            ("duration", "Длительность, c", 120),
+            ("steps", "Шагов", 90),
+            ("error", "Ошибка", 260),
+            ("time", "Время", 100),
+        ]:
+            self.tree_di15.heading(col, text=title)
+            self.tree_di15.column(col, width=width, anchor='center')
+        self.tree_di15.pack(fill='x', padx=5, pady=5)
+
+        self.result_di15 = scrolledtext.ScrolledText(frame, height=10, font=("Consolas", 9))
+        self.result_di15.pack(fill='both', expand=True, padx=10, pady=(0, 5))
+        self.result_di15.config(state='disabled')
+
+        self._toggle_di15_fields()
+        self._update_status_indicator('di15', 'idle')
+
+    def _toggle_di15_fields(self):
+        """Переключает подписи полей DI15 для TCP/COM."""
+        conn = self.di15_conn_type.get()
+        if conn == "tcp":
+            self.lbl_di15_addr.config(text="IP адрес:")
+            self.lbl_di15_port.config(text="Port:")
+            self.entry_di15_addr.delete(0, tk.END)
+            self.entry_di15_addr.insert(0, "127.0.0.1")
+            self.entry_di15_port.delete(0, tk.END)
+            self.entry_di15_port.insert(0, "502")
+        else:
+            self.lbl_di15_addr.config(text="COM-порт:")
+            self.lbl_di15_port.config(text="Скорость:")
+            self.entry_di15_addr.delete(0, tk.END)
+            self.entry_di15_addr.insert(0, "COM3")
+            self.entry_di15_port.delete(0, tk.END)
+            self.entry_di15_port.insert(0, "115200")
 
     # ==================== ВКЛАДКА MODBUS RAW ====================
     def setup_modbus_tab(self):
@@ -1294,6 +1474,77 @@ class AsyncApp:
         finally:
             self.queue.put(('modbus_done', None))
 
+    # ==================== DI15: Запуск ====================
+    def start_di15_check(self):
+        conn_type = self.di15_conn_type.get()
+        address = self.entry_di15_addr.get().strip()
+        port_str = self.entry_di15_port.get().strip()
+        slave_str = self.entry_di15_slave.get().strip()
+        device_name = self.entry_di15_name.get().strip() or "DI15_Line"
+
+        if not address:
+            messagebox.showwarning("Внимание", "Введите адрес/COM-порт для DI15.")
+            return
+        try:
+            port = int(port_str)
+            slave = int(slave_str) if slave_str else 1
+        except ValueError:
+            messagebox.showerror("Ошибка", "Port/Скорость и Slave ID должны быть числами.")
+            return
+
+        self.cancel_di15_event.clear()
+        self._update_status_indicator('di15', 'running')
+        self._set_summary("di15", total=1, success=0, errors=0, running=1, last_run=time.strftime("%H:%M:%S"))
+        self.btn_di15_start.config(state='disabled')
+        self.btn_di15_stop.config(state='normal')
+        self.progress_di15['value'] = 0
+        self.last_di15_result = None
+        self._clear_tree(self.tree_di15)
+        self.result_di15.config(state='normal')
+        self.result_di15.delete('1.0', tk.END)
+        self.result_di15.insert(
+            tk.END,
+            f"🔄 DI15 {conn_type.upper()}:{address}:{port} | Slave={slave} | Name={device_name}\n"
+        )
+        self.result_di15.config(state='disabled')
+
+        threading.Thread(
+            target=self._run_di15_check,
+            args=(conn_type, address, port, slave, device_name),
+            daemon=True,
+            name="DI15_Thread"
+        ).start()
+
+    def stop_di15_check(self):
+        if messagebox.askyesno("Подтверждение", "Остановить DI15-проверку?"):
+            self.cancel_di15_event.set()
+            self._append_text(self.result_di15, "⚠️ Отправка сигнала остановки DI15...")
+
+    def _run_di15_check(self, conn_type, address, port, slave, device_name):
+        started = time.time()
+        try:
+            def on_progress(msg, pct):
+                self.queue.put(('di15_progress', msg, pct))
+
+            result = di15_checker.run_di15_check(
+                connection_type=conn_type,
+                address=address,
+                port=port,
+                slave=slave,
+                device_name=device_name,
+                cancel_event=self.cancel_di15_event,
+                progress_callback=on_progress,
+            )
+            if isinstance(result, dict):
+                result["duration_sec"] = round(max(time.time() - started, 0), 3)
+            self.queue.put(('di15_data', result))
+            self.queue.put(('di15_result', di15_checker.format_di15_result(result)))
+        except Exception as e:
+            self.queue.put(('di15_result', f"❌ DI15 ошибка: {str(e)}"))
+            self.queue.put(('di15_error', None))
+        finally:
+            self.queue.put(('di15_done', None))
+
 
     # ==================== УТИЛИТЫ СТАТУСА ====================
     def _update_status_indicator(self, tab: str, status: str):
@@ -1338,6 +1589,11 @@ class AsyncApp:
 
         elif tab == 'di15':
             self.status_di15 = status
+            if hasattr(self, 'status_lbl_di15'):
+                self.status_lbl_di15.config(text=emoji)
+                self.status_lbl_di15.configure(foreground=color)
+            if hasattr(self, 'lbl_progress_di15'):
+                self.lbl_progress_di15.config(text=tooltip)
             if hasattr(self, 'frame_di15'):
                 self.notebook.tab(self.frame_di15, text=f"{'🔄' if status=='running' else '🧩'} DI15")
 
@@ -1561,6 +1817,35 @@ class AsyncApp:
                         self._update_status_indicator('inc', 'success')
                     self.btn_inc.config(state='normal')
 
+                # === DI15 события ===
+                elif etype == 'di15_result':
+                    self.result_di15.config(state='normal')
+                    self.result_di15.insert(tk.END, event[1] + "\n")
+                    self.result_di15.see(tk.END)
+                    self.result_di15.config(state='disabled')
+                elif etype == 'di15_data':
+                    result = event[1]
+                    self.last_di15_result = result
+                    self._populate_di15_tree(result)
+                    success = bool(result.get("success")) if isinstance(result, dict) else False
+                    self._set_summary('di15', total=1, success=1 if success else 0, errors=0 if success else 1, running=0)
+                elif etype == 'di15_progress':
+                    if hasattr(self, 'progress_di15'):
+                        self.progress_di15['value'] = event[2]
+                    if hasattr(self, 'lbl_progress_di15'):
+                        self.lbl_progress_di15.config(text=f"{event[1]} ({int(event[2])}%)")
+                elif etype == 'di15_error':
+                    self._update_status_indicator('di15', 'error')
+                elif etype == 'di15_done':
+                    if hasattr(self, 'frame_di15'):
+                        self.notebook.tab(self.frame_di15, text=self.tab_names['di15'])
+                    if self.status_di15 != 'error':
+                        self._update_status_indicator('di15', 'success')
+                    if hasattr(self, 'btn_di15_start'):
+                        self.btn_di15_start.config(state='normal')
+                    if hasattr(self, 'btn_di15_stop'):
+                        self.btn_di15_stop.config(state='disabled')
+
                 # === Сканирование slave ===
                 elif etype == "scan_progress":
                     _, tab, msg, pct = event
@@ -1647,6 +1932,8 @@ class AsyncApp:
         if messagebox.askokcancel("Выход", "Завершить приложение?"):
             self.cancel_tk_event.set()
             self.cancel_inc_event.set()
+            if hasattr(self, 'cancel_di15_event'):
+                self.cancel_di15_event.set()
             if hasattr(self, 'cancel_modbus_event'): 
                 self.cancel_modbus_event.set()
             self.root.destroy()
