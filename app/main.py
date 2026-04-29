@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk, messagebox, scrolledtext
+from tkinter import ttk, messagebox, scrolledtext, filedialog
 import threading
 import queue
 import re
@@ -10,6 +10,13 @@ import checkers.modbus_checker as modbus_checker
 import logging
 import os
 import sys
+try:
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+    OPENPYXL_AVAILABLE = True
+except ImportError:
+    OPENPYXL_AVAILABLE = False
 
 if getattr(sys, 'frozen', False):
     application_path = os.path.dirname(sys.executable)
@@ -190,6 +197,70 @@ class AsyncApp:
         self.root.update_idletasks()
         messagebox.showinfo("Копирование", f"Отчёт {report_name} скопирован в буфер обмена.")
 
+    def _export_tree_to_excel(self, tree, report_name: str, text_widget=None):
+        """Экспортирует сводную таблицу и лог в Excel."""
+        if not OPENPYXL_AVAILABLE:
+            messagebox.showerror(
+                "Экспорт недоступен",
+                "Модуль openpyxl не установлен. Установите зависимость и перезапустите приложение."
+            )
+            return
+
+        columns = list(tree["columns"])
+        headers = [tree.heading(col).get("text", col) for col in columns]
+        rows = [tree.item(item_id, "values") for item_id in tree.get_children()]
+
+        log_text = ""
+        if text_widget is not None:
+            log_text = text_widget.get("1.0", tk.END).strip()
+
+        if not rows and not log_text:
+            messagebox.showinfo("Экспорт", f"Нет данных для экспорта ({report_name}).")
+            return
+
+        default_name = f"{report_name}_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"
+        file_path = filedialog.asksaveasfilename(
+            title=f"Сохранить отчёт {report_name}",
+            defaultextension=".xlsx",
+            initialfile=default_name,
+            filetypes=[("Excel Workbook", "*.xlsx")]
+        )
+        if not file_path:
+            return
+
+        try:
+            workbook = Workbook()
+            summary_sheet = workbook.active
+            summary_sheet.title = "Сводка"
+
+            if headers:
+                summary_sheet.append(headers)
+                for cell in summary_sheet[1]:
+                    cell.font = Font(bold=True)
+
+            for row in rows:
+                summary_sheet.append(list(row))
+
+            for idx, col_name in enumerate(headers, start=1):
+                max_len = max(
+                    [len(str(col_name))] + [len(str(row[idx - 1])) for row in rows if len(row) >= idx]
+                )
+                column_letter = get_column_letter(idx)
+                summary_sheet.column_dimensions[column_letter].width = min(max(max_len + 2, 10), 60)
+
+            if log_text:
+                log_sheet = workbook.create_sheet("Лог")
+                log_sheet["A1"] = "Подробный лог"
+                log_sheet["A1"].font = Font(bold=True)
+                for line_idx, line in enumerate(log_text.splitlines(), start=2):
+                    log_sheet.cell(row=line_idx, column=1, value=line)
+                log_sheet.column_dimensions["A"].width = 120
+
+            workbook.save(file_path)
+            messagebox.showinfo("Экспорт", f"Отчёт сохранён:\n{file_path}")
+        except Exception as e:
+            messagebox.showerror("Ошибка экспорта", f"Не удалось сохранить Excel:\n{e}")
+
     def _clear_tree(self, tree):
         for item in tree.get_children():
             tree.delete(item)
@@ -367,6 +438,12 @@ class AsyncApp:
             command=lambda: self._copy_text_report(self.result_tk, "TK")
         )
         self.btn_tk_copy.pack(side='left', padx=5)
+        self.btn_tk_export = ttk.Button(
+            control_frame,
+            text="📊 Экспорт Excel",
+            command=lambda: self._export_tree_to_excel(self.tree_tk, "TK", self.result_tk)
+        )
+        self.btn_tk_export.pack(side='left', padx=5)
         
         self.status_lbl_tk = ttk.Label(control_frame, text="⚪", font=("Segoe UI Emoji", 14))
         self.status_lbl_tk.pack(side='left', padx=10)
@@ -467,6 +544,12 @@ class AsyncApp:
             command=lambda: self._copy_text_report(self.result_inc, "INC_ACC")
         )
         self.btn_inc_copy.pack(side='left', padx=5)
+        self.btn_inc_export = ttk.Button(
+            control_frame,
+            text="📊 Экспорт Excel",
+            command=lambda: self._export_tree_to_excel(self.tree_inc, "INC_ACC", self.result_inc)
+        )
+        self.btn_inc_export.pack(side='left', padx=5)
         
         self.status_lbl_inc = ttk.Label(control_frame, text="⚪", font=("Segoe UI Emoji", 14))
         self.status_lbl_inc.pack(side='left', padx=10)
@@ -585,6 +668,12 @@ class AsyncApp:
             command=lambda: self._copy_text_report(self.result_modbus, "Modbus")
         )
         self.btn_modbus_copy.pack(side='left', padx=5)
+        self.btn_modbus_export = ttk.Button(
+            control_frame,
+            text="📊 Экспорт Excel",
+            command=lambda: self._export_tree_to_excel(self.tree_modbus, "Modbus", self.result_modbus)
+        )
+        self.btn_modbus_export.pack(side='left', padx=5)
         
         self.btn_modbus_stop = ttk.Button(control_frame, text="⏹ Остановить", 
                                         command=self.stop_modbus_check, state='disabled')
