@@ -54,17 +54,20 @@ class AsyncApp:
             "idle": "#9E9E9E"
         }
 
-        top_bar = ttk.Frame(root)
-        top_bar.pack(fill='x', padx=10, pady=(8, 0))
-        self.btn_about = ttk.Button(
-            top_bar,
-            text="ℹ️ О программе",
-            command=self.open_about_window
-        )
-        self.btn_about.pack(side='right')
-
         self.notebook = ttk.Notebook(root)
-        self.notebook.pack(fill='both', expand=True, padx=10, pady=(6, 10))
+        self.notebook.pack(fill='both', expand=True, padx=10, pady=(8, 10))
+
+        # Кнопка справки визуально на линии вкладок (справа сверху).
+        style.configure("About.TButton", padding=(8, 2))
+        self.btn_about = ttk.Button(
+            self.notebook,
+            text="ℹ О программе",
+            command=self.open_about_window,
+            style="About.TButton",
+            takefocus=False
+        )
+        self.btn_about.place(relx=1.0, x=-8, y=2, anchor='ne')
+        self.btn_about.lift()
 
         self.setup_tk_tab()
         self.setup_inc_tab()
