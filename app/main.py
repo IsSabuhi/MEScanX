@@ -332,19 +332,30 @@ class AsyncApp:
             )
         )
 
-    # ==================== ВКЛАДКА О ПРОГРАММЕ ====================
-    def setup_about_tab(self):
-        frame = ttk.Frame(self.notebook)
-        self.notebook.add(frame, text='ℹ️ О программе')
+    # ==================== ОКНО "О ПРОГРАММЕ" ====================
+    def open_about_window(self):
+        """Открывает отдельное окно-справку (кнопка справа сверху)."""
+        existing = getattr(self, "_about_window", None)
+        if existing and existing.winfo_exists():
+            existing.lift()
+            existing.focus_force()
+            return
+
+        about_win = tk.Toplevel(self.root)
+        about_win.title("О программе")
+        about_win.geometry("760x560")
+        about_win.minsize(600, 420)
+        about_win.transient(self.root)
+        self._about_window = about_win
 
         title = ttk.Label(
-            frame,
+            about_win,
             text="Devices_Checker — справка оператора",
             font=("Segoe UI", 12, "bold")
         )
         title.pack(anchor='w', padx=12, pady=(10, 4))
 
-        info = scrolledtext.ScrolledText(frame, height=22, font=("Consolas", 10), wrap='word')
+        info = scrolledtext.ScrolledText(about_win, height=22, font=("Consolas", 10), wrap='word')
         info.pack(fill='both', expand=True, padx=12, pady=6)
 
         help_text = (
@@ -377,7 +388,7 @@ class AsyncApp:
         info.insert(tk.END, help_text)
         info.config(state='disabled')
 
-        actions = ttk.Frame(frame)
+        actions = ttk.Frame(about_win)
         actions.pack(fill='x', padx=12, pady=(0, 10))
         ttk.Button(
             actions,
