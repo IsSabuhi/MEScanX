@@ -8,6 +8,7 @@ import checkers.tk_checker as tk_checker
 import checkers.inc_acc_checker as inc_checker
 import checkers.modbus_checker as modbus_checker
 import checkers.slave_scanner as slave_scanner
+import checkers.di15_checker as di15_checker
 import logging
 import os
 import sys
