@@ -7,6 +7,7 @@ import time
 import checkers.tk_checker as tk_checker
 import checkers.inc_acc_checker as inc_checker
 import checkers.modbus_checker as modbus_checker
+import checkers.slave_scanner as slave_scanner
 import logging
 import os
 import sys
@@ -214,6 +215,102 @@ class AsyncApp:
         self.root.update_idletasks()
         messagebox.showinfo("Копирование", f"Отчёт {report_name} скопирован в буфер обмена.")
 
+    def _append_text(self, text_widget, text: str):
+        text_widget.config(state='normal')
+        text_widget.insert(tk.END, text + "\n")
+        text_widget.see(tk.END)
+        text_widget.config(state='disabled')
+
+    def _build_run_device_name(self, base_name: str, default_prefix: str, slave_ids: list[int]) -> str:
+        base = (base_name or "").strip() or default_prefix
+        if not slave_ids:
+            return base
+        if len(slave_ids) == 1:
+            return f"{base}_S{slave_ids[0]}"
+        return f"{base}_S{min(slave_ids)}-{max(slave_ids)}_N{len(slave_ids)}"
+
+    def _format_slave_ranges(self, slave_ids: list[int]) -> str:
+        if not slave_ids:
+            return "—"
+        ranges = []
+        start = prev = slave_ids[0]
+        for value in slave_ids[1:]:
+            if value == prev + 1:
+                prev = value
+                continue
+            ranges.append(f"{start}-{prev}" if start != prev else f"{start}")
+            start = prev = value
+        ranges.append(f"{start}-{prev}" if start != prev else f"{start}")
+        return ",".join(ranges)
+
+    def _start_slave_scan(self, tab: str):
+        if tab == "tk":
+            conn_type = self.tk_conn_type.get()
+            address = self.entry_tk_addr.get().strip()
+            port_str = self.entry_tk_port.get().strip()
+            range_text = self.entry_tk_scan_range.get().strip()
+            button = self.btn_tk_scan
+            log_widget = self.result_tk
+            progress_label = self.lbl_progress_tk
+        else:
+            conn_type = self.inc_conn_type.get()
+            address = self.entry_inc_addr.get().strip()
+            port_str = self.entry_inc_port.get().strip()
+            range_text = self.entry_inc_scan_range.get().strip()
+            button = self.btn_inc_scan
+            log_widget = self.result_inc
+            progress_label = self.lbl_progress_inc
+
+        if not address:
+            messagebox.showwarning("Внимание", "Введите адрес устройства для сканирования.")
+            return
+
+        try:
+            port = int(port_str)
+        except ValueError:
+            messagebox.showerror("Ошибка", "Port/Скорость должны быть числом.")
+            return
+
+        scan_ids, invalid = self._parse_slave_input(range_text or "1-247")
+        scan_ids = [sid for sid in scan_ids if 1 <= sid <= 247]
+        if not scan_ids:
+            messagebox.showerror("Ошибка", "Не удалось распознать диапазон Slave для сканирования.")
+            return
+        if invalid:
+            messagebox.showwarning("Внимание", f"Некоторые значения диапазона пропущены: {', '.join(invalid[:5])}")
+
+        button.config(state='disabled')
+        progress_label.config(text="Сканирование slave...")
+        self._append_text(
+            log_widget,
+            f"🔎 Сканирование {conn_type.upper()}:{address}:{port} | Slave={self._format_slave_ranges(scan_ids)}"
+        )
+
+        threading.Thread(
+            target=self._run_slave_scan,
+            args=(tab, conn_type, address, port, scan_ids),
+            daemon=True,
+            name=f"{tab.upper()}_SCAN_Thread"
+        ).start()
+
+    def _run_slave_scan(self, tab: str, conn_type: str, address: str, port: int, scan_ids: list[int]):
+        try:
+            def on_progress(msg, pct):
+                self.queue.put(("scan_progress", tab, msg, pct))
+
+            result = slave_scanner.scan_slave_availability(
+                connection_type=conn_type,
+                address=address,
+                port=port,
+                slave_ids=scan_ids,
+                progress_callback=on_progress,
+            )
+            self.queue.put(("scan_result", tab, result))
+        except Exception as e:
+            self.queue.put(("scan_result", tab, {"success": False, "error": str(e), "occupied": [], "free": []}))
+        finally:
+            self.queue.put(("scan_done", tab))
+
     def _autofit_sheet(self, sheet, min_width: int = 10, max_width: int = 100):
         for column_cells in sheet.columns:
             try:
@@ -299,7 +396,7 @@ class AsyncApp:
             workbook, _, _ = self._build_base_export_workbook(self.tree_tk, self.result_tk)
 
             details = workbook.create_sheet("TK_Устройства")
-            details_headers = ["Device", "IP", "Slave", "Success", "Status", "SensorCount", "Time", "Error"]
+            details_headers = ["Device", "Connection", "Slave", "Success", "Status", "SensorCount", "Time", "Error"]
             details.append(details_headers)
             for cell in details[1]:
                 cell.font = Font(bold=True)
@@ -322,7 +419,7 @@ class AsyncApp:
                 ts = res.get("Time")
                 details.append([
                     device,
-                    res.get("IP", "—"),
+                    res.get("Connection", res.get("IP", "—")),
                     slave,
                     "yes" if res.get("success") else "no",
                     res.get("Status", "—"),
@@ -362,7 +459,7 @@ class AsyncApp:
 
             details = workbook.create_sheet("INC_Устройства")
             headers = [
-                "Device", "IP", "Slave", "Success",
+                "Device", "Connection", "Slave", "Success",
                 "RawX", "RawY", "RotX", "RotY", "MeasureX", "MeasureY",
                 "Angle", "Time", "Error"
             ]
@@ -377,7 +474,7 @@ class AsyncApp:
                 ts = res.get("timestamp")
                 details.append([
                     res.get("device", "Unknown"),
-                    res.get("ip", "—"),
+                    f"{str(res.get('connection_type', 'tcp')).upper()}:{res.get('ip', '—')}",
                     res.get("slave", "—"),
                     "yes" if res.get("success") else "no",
                     raw.get("x", "—"),
@@ -669,7 +766,26 @@ class AsyncApp:
         ttk.Label(name_frame, text="Имя (опц.):", width=12).pack(side='left')
         self.entry_tk_name = ttk.Entry(name_frame, width=20)
         self.entry_tk_name.pack(side='left', padx=5)
-        self.entry_tk_name.insert(0, "TK_Line_01")
+        self.entry_tk_name.insert(0, "TK_Line")
+
+        # Сканирование slave
+        scan_frame = ttk.Frame(params_frame)
+        scan_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(scan_frame, text="Scan slave:", width=12).pack(side='left')
+        self.entry_tk_scan_range = ttk.Entry(scan_frame, width=20)
+        self.entry_tk_scan_range.pack(side='left', padx=5)
+        self.entry_tk_scan_range.insert(0, "1-32")
+        self.btn_tk_scan = ttk.Button(
+            scan_frame,
+            text="🔎 Сканировать",
+            command=lambda: self._start_slave_scan("tk")
+        )
+        self.btn_tk_scan.pack(side='left', padx=5)
+        ttk.Label(
+            scan_frame,
+            text="Покажет занятые и свободные slave",
+            foreground="#666"
+        ).pack(side='left', padx=(8, 0))
 
         # Кнопка запуска и статус
         control_frame = ttk.Frame(frame)
@@ -710,12 +826,13 @@ class AsyncApp:
         table_frame.pack(fill='x', padx=10, pady=5)
         self.tree_tk = ttk.Treeview(
             table_frame,
-            columns=("slave", "status", "sensors", "errors", "time"),
+            columns=("slave", "connection", "status", "sensors", "errors", "time"),
             show="headings",
             height=6
         )
         for col, title, width in [
             ("slave", "Slave", 80),
+            ("connection", "Подключение", 170),
             ("status", "Статус", 80),
             ("sensors", "Датчики", 90),
             ("errors", "Ошибка", 280),
@@ -795,7 +912,26 @@ class AsyncApp:
         ttk.Label(name_frame, text="Имя (опц.):", width=12).pack(side='left')
         self.entry_inc_name = ttk.Entry(name_frame, width=20)
         self.entry_inc_name.pack(side='left', padx=5)
-        self.entry_inc_name.insert(0, "INC_Line_01")
+        self.entry_inc_name.insert(0, "INC_Line")
+
+        # Сканирование slave
+        scan_frame = ttk.Frame(params_frame)
+        scan_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(scan_frame, text="Scan slave:", width=12).pack(side='left')
+        self.entry_inc_scan_range = ttk.Entry(scan_frame, width=20)
+        self.entry_inc_scan_range.pack(side='left', padx=5)
+        self.entry_inc_scan_range.insert(0, "1-32")
+        self.btn_inc_scan = ttk.Button(
+            scan_frame,
+            text="🔎 Сканировать",
+            command=lambda: self._start_slave_scan("inc")
+        )
+        self.btn_inc_scan.pack(side='left', padx=5)
+        ttk.Label(
+            scan_frame,
+            text="Покажет занятые и свободные slave",
+            foreground="#666"
+        ).pack(side='left', padx=(8, 0))
 
         # Кнопка и статус
         control_frame = ttk.Frame(frame)
@@ -836,12 +972,13 @@ class AsyncApp:
         table_frame.pack(fill='x', padx=10, pady=5)
         self.tree_inc = ttk.Treeview(
             table_frame,
-            columns=("slave", "status", "x", "y", "error", "time"),
+            columns=("slave", "connection", "status", "x", "y", "error", "time"),
             show="headings",
             height=6
         )
         for col, title, width in [
             ("slave", "Slave", 80),
+            ("connection", "Подключение", 170),
             ("status", "Статус", 80),
             ("x", "X", 90),
             ("y", "Y", 90),
@@ -1210,7 +1347,7 @@ class AsyncApp:
         address = self.entry_tk_addr.get().strip()
         port_str = self.entry_tk_port.get().strip()
         slaves_input = self.entry_tk_slave.get().strip()  # Теперь строка "1,2,5-10"
-        device_name = self.entry_tk_name.get().strip() or None
+        base_name = self.entry_tk_name.get().strip()
         slave_ids, invalid_tokens = self._parse_slave_input(slaves_input)
         
         # Валидация
@@ -1232,6 +1369,8 @@ class AsyncApp:
         if invalid_tokens:
             messagebox.showwarning("Внимание", f"Некоторые значения проигнорированы: {', '.join(invalid_tokens[:5])}")
         
+        device_name = self._build_run_device_name(base_name, "TK_Line", slave_ids)
+
         self.cancel_tk_event.clear()
         self._update_status_indicator('tk', 'running')
         self._set_summary(
@@ -1248,7 +1387,10 @@ class AsyncApp:
         self._clear_tree(self.tree_tk)
         self.result_tk.config(state='normal')
         self.result_tk.delete('1.0', tk.END)
-        self.result_tk.insert(tk.END, f"🔄 {conn_type.upper()} подключение к {address}:{port} (Slave: {','.join(map(str, slave_ids))})...\n")
+        self.result_tk.insert(
+            tk.END,
+            f"🔄 {conn_type.upper()} подключение к {address}:{port} (Slave: {','.join(map(str, slave_ids))}) | Name={device_name}\n"
+        )
         self.result_tk.config(state='disabled')
         
         threading.Thread(
@@ -1289,7 +1431,7 @@ class AsyncApp:
         slaves_input = self.entry_inc_slave.get().strip()
         slave_ids, invalid_tokens = self._parse_slave_input(slaves_input)
         # angle_str = self.entry_inc_angle.get().strip()
-        device_name = self.entry_inc_name.get().strip() or None
+        base_name = self.entry_inc_name.get().strip()
         
         if not address:
             messagebox.showwarning("Внимание", "Введите адрес устройства!")
@@ -1309,6 +1451,8 @@ class AsyncApp:
         if invalid_tokens:
             messagebox.showwarning("Внимание", f"Некоторые значения проигнорированы: {', '.join(invalid_tokens[:5])}")
         
+        device_name = self._build_run_device_name(base_name, "INC_Line", slave_ids)
+
         self.cancel_inc_event.clear()
         self._update_status_indicator('inc', 'running')
         self._set_summary(
@@ -1325,7 +1469,10 @@ class AsyncApp:
         self._clear_tree(self.tree_inc)
         self.result_inc.config(state='normal')
         self.result_inc.delete('1.0', tk.END)
-        self.result_inc.insert(tk.END, f"🔄 {conn_type.upper()} подключение к {address}:{port} (Slave: {','.join(map(str, slave_ids))}) ...\n")
+        self.result_inc.insert(
+            tk.END,
+            f"🔄 {conn_type.upper()} подключение к {address}:{port} (Slave: {','.join(map(str, slave_ids))}) | Name={device_name}\n"
+        )
         self.result_inc.config(state='disabled')
         
         threading.Thread(
@@ -1412,6 +1559,48 @@ class AsyncApp:
                     if self.status_inc != 'error':
                         self._update_status_indicator('inc', 'success')
                     self.btn_inc.config(state='normal')
+
+                # === Сканирование slave ===
+                elif etype == "scan_progress":
+                    _, tab, msg, pct = event
+                    if tab == "tk":
+                        if hasattr(self, "progress_tk"):
+                            self.progress_tk["value"] = pct
+                        if hasattr(self, "lbl_progress_tk"):
+                            self.lbl_progress_tk.config(text=f"{msg} ({int(pct)}%)")
+                    elif tab == "inc":
+                        if hasattr(self, "progress_inc"):
+                            self.progress_inc["value"] = pct
+                        if hasattr(self, "lbl_progress_inc"):
+                            self.lbl_progress_inc.config(text=f"{msg} ({int(pct)}%)")
+                elif etype == "scan_result":
+                    _, tab, result = event
+                    log_widget = self.result_tk if tab == "tk" else self.result_inc
+                    occupied = result.get("occupied", []) if isinstance(result, dict) else []
+                    free = result.get("free", []) if isinstance(result, dict) else []
+                    if result.get("success"):
+                        self._append_text(
+                            log_widget,
+                            f"✅ Скан завершён | Занятые: {self._format_slave_ranges(occupied)} | "
+                            f"Свободные: {self._format_slave_ranges(free)}"
+                        )
+                    else:
+                        self._append_text(
+                            log_widget,
+                            f"❌ Ошибка сканирования: {result.get('error', 'Неизвестная ошибка')}"
+                        )
+                elif etype == "scan_done":
+                    _, tab = event
+                    if tab == "tk":
+                        if hasattr(self, "btn_tk_scan"):
+                            self.btn_tk_scan.config(state="normal")
+                        if hasattr(self, "lbl_progress_tk"):
+                            self.lbl_progress_tk.config(text="Сканирование завершено")
+                    elif tab == "inc":
+                        if hasattr(self, "btn_inc_scan"):
+                            self.btn_inc_scan.config(state="normal")
+                        if hasattr(self, "lbl_progress_inc"):
+                            self.lbl_progress_inc.config(text="Сканирование завершено")
 
                 # === MODBUS события ===
                 elif etype == 'modbus_result':
