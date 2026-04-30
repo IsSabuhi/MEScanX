@@ -485,7 +485,7 @@ class AsyncApp:
 
             details = workbook.create_sheet("INC_Устройства")
             headers = [
-                "Device", "Connection", "Slave", "Success",
+                "Device", "Connection", "Slave", "DeviceSI", "Success",
                 "RawX", "RawY", "RotX", "RotY", "MeasureX", "MeasureY",
                 "Angle", "Time", "Error"
             ]
@@ -502,6 +502,7 @@ class AsyncApp:
                     res.get("device", "Unknown"),
                     f"{str(res.get('connection_type', 'tcp')).upper()}:{res.get('ip', '—')}",
                     res.get("slave", "—"),
+                    res.get("device_si", "—") if res.get("device_si") is not None else "—",
                     "yes" if res.get("success") else "no",
                     raw.get("x", "—"),
                     raw.get("y", "—"),
@@ -715,6 +716,7 @@ class AsyncApp:
                 tk.END,
                 values=(
                     res.get("slave", "—"),
+                    res.get("device_si", "—") if res.get("device_si") is not None else "—",
                     connection,
                     "✅" if success else "❌",
                     measure.get("x", "—"),
@@ -1104,12 +1106,13 @@ class AsyncApp:
         table_frame.pack(fill='x', padx=10, pady=5)
         self.tree_inc = ttk.Treeview(
             table_frame,
-            columns=("slave", "connection", "status", "x", "y", "error", "time"),
+            columns=("slave", "device_si", "connection", "status", "x", "y", "error", "time"),
             show="headings",
             height=6
         )
         for col, title, width in [
             ("slave", "Slave", 80),
+            ("device_si", "Номер СИ", 100),
             ("connection", "Подключение", 170),
             ("status", "Статус", 80),
             ("x", "X", 90),

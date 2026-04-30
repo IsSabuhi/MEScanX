@@ -105,8 +105,9 @@ def read_inc_device_manual(
             client.close()
             return {"error": "Операция отменена", "success": False, "device": device_name}
         
-        # Чтение 4 регистров с адреса 0
+        # Чтение измерений (регистры 0..3) и номера СИ (регистр 27)
         result = client.read_holding_registers(0, 4, slave=slave)
+        fmw_result = client.read_holding_registers(27, 1, slave=slave)
         client.close()
         
         if result.isError():
@@ -114,6 +115,10 @@ def read_inc_device_manual(
         
         if len(result.registers) < 4:
             return {"error": f"Недостаточно регистров: {len(result.registers)}/4", "success": False, "device": device_name}
+        
+        device_si = None
+        if fmw_result is not None and not fmw_result.isError() and getattr(fmw_result, "registers", None):
+            device_si = fmw_result.registers[0]
         
         # Декодирование и расчёт
         x_raw, y_raw = decode_inc_registers(result.registers)
@@ -129,6 +134,7 @@ def read_inc_device_manual(
             "address": address,
             "ip": f"{address}:{port}",
             "slave": slave,
+            "device_si": device_si,
             "raw": {"x": x_raw, "y": y_raw},
             "rotated": {"x": round(x_rot, 2), "y": round(y_rot, 2)},
             "measure": {"x": round(measure_x, 3), "y": round(measure_y, 3)},
@@ -208,6 +214,8 @@ def format_inc_result(results: list[dict]) -> str:
         if res.get("success"):
             m = res["measure"]
             output.append(f"✅ {res['device']} ({res['ip']})")
+            si_text = res.get("device_si")
+            output.append(f"   🏷️ Номер СИ: {si_text if si_text is not None else '—'}")
             output.append(f"   🎯 X: {m['x']:.3f} | Y: {m['y']:.3f}")
             if res.get("angle") and res["angle"] != 0:
                 output.append(f"   🔄 Угол: {res['angle']}°")
