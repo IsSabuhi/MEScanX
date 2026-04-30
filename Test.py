@@ -6,9 +6,8 @@ import platform
 import struct
 import math
 
-config_path = 'cfg/DeviceList.json'
-with open(config_path, "r") as device_config:
-    DeviceList = json.load(device_config)
+with open(f"cfg/{str(platform.uname()[1])}/DeviceList.json", "r+") as f:
+    DeviceList = json.load(f)
 
 
 def deg2rad(degrees):
@@ -33,6 +32,7 @@ while True:
                         x = bytearray()
                         y = bytearray()
                         read = client.read_holding_registers(0, 4, int(Device["slave"]))
+                        fmw = client.read_holding_registers(27, 1, int(Device["slave"]))
                         for i in (struct.pack("<H",read.registers[1] )): #Старший
                             y.append(i)
                         for i in (struct.pack("<H",read.registers[0])): #Младший
@@ -49,7 +49,7 @@ while True:
                             decoded_mes = func_routed(float(x_decoded[0]), float(y_decoded[0]), angle=0)
                         messureX = decoded_mes[0] / 1000 / 3600
                         messureY = decoded_mes[1] / 1000 / 3600
-                        print(f'{read} {DevName}  {Device["moxaip"]} X: {round(messureX, 3)} Y: {round(messureY, 3)}' if read else f'регистры модбас не прочитаны {DevName}')
+                        print(f'{read} {fmw.registers} {DevName}  {Device["moxaip"]} X: {round(messureX, 3)} Y: {round(messureY, 3)}' if read else f'регистры модбас не прочитаны {DevName}')
                         client.close()
         except Exception as e:
             print(e, DevName)
