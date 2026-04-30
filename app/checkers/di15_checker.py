@@ -96,8 +96,6 @@ def read_di15_device_manual(
             client.close()
             return {"error": "Операция отменена", "success": False, "device": device_name}
 
-        # Базовый каркас DI15: сейчас чтение как у инклинометра (4 регистра c 0 адреса).
-        # Позже можно заменить на ваши реальные регистры/декодер.
         result = client.read_holding_registers(0, 4, slave=slave)
         client.close()
         if result.isError():

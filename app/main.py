@@ -830,13 +830,13 @@ class AsyncApp:
         self.entry_tk_port.pack(side='left', padx=5)
         self.entry_tk_port.insert(0, "502")
 
-        # Slave ID — теперь с поддержкой списка
+        # Slave ID 
         slave_frame = ttk.Frame(params_frame)
         slave_frame.pack(fill='x', padx=5, pady=2)
         ttk.Label(slave_frame, text="Slave ID:", width=12).pack(side='left')
         self.entry_tk_slave = ttk.Entry(slave_frame, width=30)
         self.entry_tk_slave.pack(side='left', padx=5)
-        self.entry_tk_slave.insert(0, "1,2,3")  # Пример: несколько устройств
+        self.entry_tk_slave.insert(0, "1,2,3") 
         
         # Подсказка под полем
         self.lbl_tk_slave_hint = ttk.Label(slave_frame, text="💡 Формат: 1,2,5-10,15", font=("Segoe UI", 8), foreground="#666")
@@ -959,7 +959,7 @@ class AsyncApp:
             command=self._toggle_inc_fields
         ).pack(side='left', padx=20)
 
-        # Панель параметров (аналогично TK)
+        # Панель параметров
         params_frame = ttk.LabelFrame(frame, text="Параметры подключения")
         params_frame.pack(fill='x', padx=10, pady=5)
 
@@ -1721,7 +1721,6 @@ class AsyncApp:
             self.queue.put(('tk_done', None))
 
     # ==================== INC_ACC: Запуск ====================
-    # (Оставляем как было — с конфигом, или тоже можно переделать на ручной ввод)
     def start_inc_check(self):
         conn_type = self.inc_conn_type.get()
         address = self.entry_inc_addr.get().strip()
