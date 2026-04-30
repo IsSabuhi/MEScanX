@@ -263,7 +263,7 @@ class AsyncApp:
             button = self.btn_inc_scan
             log_widget = self.result_inc
             progress_label = self.lbl_progress_inc
-        else:
+        elif tab == "di15":
             conn_type = self.di15_conn_type.get()
             address = self.entry_di15_addr.get().strip()
             port_str = self.entry_di15_port.get().strip()
@@ -271,6 +271,14 @@ class AsyncApp:
             button = self.btn_di15_scan
             log_widget = self.result_di15
             progress_label = self.lbl_progress_di15
+        else:
+            conn_type = self.conn_type.get()
+            address = self.entry_modbus_addr.get().strip()
+            port_str = self.entry_modbus_port.get().strip()
+            range_text = self.entry_modbus_scan_range.get().strip()
+            button = self.btn_modbus_scan
+            log_widget = self.result_modbus
+            progress_label = self.lbl_progress_modbus
 
         if not address:
             messagebox.showwarning("Внимание", "Введите адрес устройства для сканирования.")
@@ -309,11 +317,13 @@ class AsyncApp:
             def on_progress(msg, pct):
                 self.queue.put(("scan_progress", tab, msg, pct))
 
+            protocol = "di15" if tab == "di15" else "modbus"
             result = slave_scanner.scan_slave_availability(
                 connection_type=conn_type,
                 address=address,
                 port=port,
                 slave_ids=scan_ids,
+                protocol=protocol,
                 progress_callback=on_progress,
             )
             self.queue.put(("scan_result", tab, result))
@@ -790,10 +800,11 @@ class AsyncApp:
             "     - бинарный DI15-протокол (запросы code=1/code=2 для X/Y);\n"
             "     - поддержка TCP и COM;\n"
             "     - мульти-Slave, таблица, прогресс и экспорт.\n\n"
-            "  4) ACC - TCP/COM\n"
+            "  4) ACC\n"
             "     - raw-опрос по TCP или COM;\n"
             "     - диапазон ячеек 0-63;\n"
-            "     - вывод статистики и ошибок чтения.\n\n"
+            "     - вывод статистики, ошибок и таймингов по ячейкам;\n"
+            "     - сканирование занятых/свободных Slave.\n\n"
             "Как пользоваться:\n"
             "  - заполните IP/Port (или COM/baudrate);\n"
             "  - введите Slave ID (формат: 1,2,5-10);\n"
@@ -1221,6 +1232,25 @@ class AsyncApp:
         self.entry_di15_name.pack(side='left', padx=5)
         self.entry_di15_name.insert(0, "DI15_Line")
 
+        # Сканирование slave
+        scan_frame = ttk.Frame(params_frame)
+        scan_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(scan_frame, text="Scan slave:", width=12).pack(side='left')
+        self.entry_di15_scan_range = ttk.Entry(scan_frame, width=20)
+        self.entry_di15_scan_range.pack(side='left', padx=5)
+        self.entry_di15_scan_range.insert(0, "1-32")
+        self.btn_di15_scan = ttk.Button(
+            scan_frame,
+            text="🔎 Сканировать",
+            command=lambda: self._start_slave_scan("di15")
+        )
+        self.btn_di15_scan.pack(side='left', padx=5)
+        ttk.Label(
+            scan_frame,
+            text="Покажет занятые и свободные slave",
+            foreground="#666"
+        ).pack(side='left', padx=(8, 0))
+
         control_frame = ttk.Frame(frame)
         control_frame.pack(fill='x', padx=10, pady=5)
         self.btn_di15_start = ttk.Button(control_frame, text="🔍 Запустить опрос", command=self.start_di15_check)
@@ -1303,7 +1333,7 @@ class AsyncApp:
         """Вкладка для универсального Modbus-опроса (TCP/COM)."""
         frame = ttk.Frame(self.notebook)
         self.frame_modbus = frame
-        self.notebook.add(frame, text='🔌 ACC - TCP/COM')
+        self.notebook.add(frame, text='🔌 ACC')
         
         # Выбор типа подключения
         conn_frame = ttk.LabelFrame(frame, text="Тип подключения")
@@ -1359,6 +1389,25 @@ class AsyncApp:
         self.entry_modbus_name = ttk.Entry(name_frame, width=20)
         self.entry_modbus_name.pack(side='left', padx=5)
         self.entry_modbus_name.insert(0, "Modbus_Device_01")
+
+        # Сканирование slave
+        scan_frame = ttk.Frame(params_frame)
+        scan_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(scan_frame, text="Scan slave:", width=12).pack(side='left')
+        self.entry_modbus_scan_range = ttk.Entry(scan_frame, width=20)
+        self.entry_modbus_scan_range.pack(side='left', padx=5)
+        self.entry_modbus_scan_range.insert(0, "1-32")
+        self.btn_modbus_scan = ttk.Button(
+            scan_frame,
+            text="🔎 Сканировать",
+            command=lambda: self._start_slave_scan("modbus")
+        )
+        self.btn_modbus_scan.pack(side='left', padx=5)
+        ttk.Label(
+            scan_frame,
+            text="Покажет занятые и свободные slave",
+            foreground="#666"
+        ).pack(side='left', padx=(8, 0))
         
         # Кнопки управления
         control_frame = ttk.Frame(frame)
@@ -1659,7 +1708,7 @@ class AsyncApp:
             if hasattr(self, 'lbl_progress_modbus'):
                 self.lbl_progress_modbus.config(text=tooltip)
             if hasattr(self, 'frame_modbus'):
-                self.notebook.tab(self.frame_modbus, text=f"{'🔄' if status=='running' else '🔌'} ACC - TCP/COM")
+                self.notebook.tab(self.frame_modbus, text=f"{'🔄' if status=='running' else '🔌'} ACC")
 
         elif tab == 'di15':
             self.status_di15 = status
@@ -1935,7 +1984,14 @@ class AsyncApp:
                             self.lbl_progress_inc.config(text=f"{msg} ({int(pct)}%)")
                 elif etype == "scan_result":
                     _, tab, result = event
-                    log_widget = self.result_tk if tab == "tk" else self.result_inc
+                    if tab == "tk":
+                        log_widget = self.result_tk
+                    elif tab == "inc":
+                        log_widget = self.result_inc
+                    elif tab == "di15":
+                        log_widget = self.result_di15
+                    else:
+                        log_widget = self.result_modbus
                     occupied = result.get("occupied", []) if isinstance(result, dict) else []
                     free = result.get("free", []) if isinstance(result, dict) else []
                     if result.get("success"):
@@ -1961,6 +2017,16 @@ class AsyncApp:
                             self.btn_inc_scan.config(state="normal")
                         if hasattr(self, "lbl_progress_inc"):
                             self.lbl_progress_inc.config(text="Сканирование завершено")
+                    elif tab == "di15":
+                        if hasattr(self, "btn_di15_scan"):
+                            self.btn_di15_scan.config(state="normal")
+                        if hasattr(self, "lbl_progress_di15"):
+                            self.lbl_progress_di15.config(text="Сканирование завершено")
+                    elif tab == "modbus":
+                        if hasattr(self, "btn_modbus_scan"):
+                            self.btn_modbus_scan.config(state="normal")
+                        if hasattr(self, "lbl_progress_modbus"):
+                            self.lbl_progress_modbus.config(text="Сканирование завершено")
 
                 # === MODBUS события ===
                 elif etype == 'modbus_result':
@@ -1988,7 +2054,7 @@ class AsyncApp:
                     self._update_status_indicator('modbus', 'error')
                 elif etype == 'modbus_done':
                     if hasattr(self, 'frame_modbus'):
-                        self.notebook.tab(self.frame_modbus, text='🔌 ACC - TCP/COM')
+                        self.notebook.tab(self.frame_modbus, text='🔌 ACC')
                     if self.status_modbus != 'error':
                         self._update_status_indicator('modbus', 'success')
                     self.btn_modbus_start.config(state='normal')
