@@ -528,11 +528,13 @@ class AsyncApp:
                 "Device", "Connection", "Slave", "Success",
                 "StartCell", "EndCell", "ExpectedValues",
                 "ReadX", "ReadY", "X_min", "X_max", "X_avg", "Y_min", "Y_max", "Y_avg",
+                "AvgCellMs", "MaxCellMs", "SlowCellsCount", "SlowThresholdMs",
                 "Timestamp"
             ]
             details.append(details_headers)
             for cell in details[1]:
                 cell.font = Font(bold=True)
+            timing = result.get("timing", {}) if isinstance(result.get("timing"), dict) else {}
             details.append([
                 result.get("device", "Unknown"),
                 result.get("connection", "—"),
@@ -549,6 +551,10 @@ class AsyncApp:
                 y_stats.get("min", "—"),
                 y_stats.get("max", "—"),
                 y_stats.get("avg", "—"),
+                timing.get("avg_ms", "—"),
+                timing.get("max_ms", "—"),
+                len(result.get("slow_cells", [])) if isinstance(result.get("slow_cells"), list) else "—",
+                timing.get("threshold_ms", "—"),
                 time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(result.get("timestamp", time.time())))
             ])
             self._autofit_sheet(details, max_width=80)
@@ -573,6 +579,26 @@ class AsyncApp:
                 y_val = y_vals[idx] if idx < len(y_vals) else None
                 values_sheet.append([idx, x_val, y_val])
             self._autofit_sheet(values_sheet, max_width=30)
+
+            timings_sheet = workbook.create_sheet("Modbus_Тайминги")
+            timings_sheet.append(["Cell", "DurationMs", "IsSlow", "Status"])
+            for cell in timings_sheet[1]:
+                cell.font = Font(bold=True)
+            slow_threshold = timing.get("threshold_ms", modbus_checker.DEFAULT_SLOW_CELL_MS)
+            for entry in result.get("cell_timings", []):
+                if not isinstance(entry, dict):
+                    continue
+                elapsed_ms = entry.get("elapsed_ms", "—")
+                is_slow = "no"
+                if isinstance(elapsed_ms, (int, float)):
+                    is_slow = "yes" if elapsed_ms >= slow_threshold else "no"
+                timings_sheet.append([
+                    entry.get("cell", "—"),
+                    elapsed_ms,
+                    is_slow,
+                    entry.get("status", "")
+                ])
+            self._autofit_sheet(timings_sheet, max_width=40)
 
             file_path = self._select_export_path("Modbus_Detailed")
             if not file_path:

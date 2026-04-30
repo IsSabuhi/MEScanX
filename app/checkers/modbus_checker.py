@@ -27,6 +27,7 @@ VALUES_PER_CELL = 32  # 128 bytes / 4 bytes per float
 TOTAL_CELLS = 64
 DEFAULT_TIMEOUT = 5
 DEFAULT_BAUDRATE = 115200
+DEFAULT_SLOW_CELL_MS = 500
 
 def hex_convert(value: int) -> str:
     """Конвертирует целое число в hex-строку (2 символа)."""
@@ -152,6 +153,7 @@ def read_memory_cells(
     slave: int,
     start_cell: int,
     end_cell: int,
+    slow_threshold_ms: int,
     cancel_event: threading.Event,
     progress_callback: Optional[callable] = None
 ) -> dict:
@@ -162,9 +164,12 @@ def read_memory_cells(
     x_all = []
     y_all = []
     errors = []
+    cell_timings = []
+    slow_cells = []
     total_cells = end_cell - start_cell + 1
     
     for cell_idx in range(start_cell, end_cell + 1):
+        cell_start_ts = time.perf_counter()
         if cancel_event and cancel_event.is_set():
             return {"error": "Операция отменена", "success": False}
         
@@ -208,23 +213,35 @@ def read_memory_cells(
                 continue
         
         if not response or len(response) < PACKET_SIZE + 2:
-            errors.append(f"Cell {cell_idx}: No response")
+            elapsed_ms = round((time.perf_counter() - cell_start_ts) * 1000, 2)
+            errors.append(f"Cell {cell_idx}: No response ({elapsed_ms} ms)")
+            cell_timings.append({"cell": cell_idx, "elapsed_ms": elapsed_ms, "status": "no_response"})
+            if elapsed_ms >= slow_threshold_ms:
+                slow_cells.append({"cell": cell_idx, "elapsed_ms": elapsed_ms, "status": "no_response"})
             continue
         
         # Парсинг ответа
         parsed = parse_modbus_response(response, slave)
+        elapsed_ms = round((time.perf_counter() - cell_start_ts) * 1000, 2)
         if parsed:
             x_all.extend(parsed["x"])
             y_all.extend(parsed["y"])
+            timing_status = "ok"
             if parsed["error_count"] > 0:
                 errors.append(f"Cell {cell_idx}: device errors={parsed['error_count']}")
+                timing_status = "device_error"
         else:
             errors.append(f"Cell {cell_idx}: Parse error")
+            timing_status = "parse_error"
+
+        cell_timings.append({"cell": cell_idx, "elapsed_ms": elapsed_ms, "status": timing_status})
+        if elapsed_ms >= slow_threshold_ms:
+            slow_cells.append({"cell": cell_idx, "elapsed_ms": elapsed_ms, "status": timing_status})
         
         # Обновление прогресса
         if progress_callback:
             pct = (cell_idx - start_cell + 1) / total_cells * 100
-            progress_callback(f"Ячейка {cell_idx}/{end_cell}", pct)
+            progress_callback(f"Ячейка {cell_idx}/{end_cell} ({elapsed_ms:.1f} ms)", pct)
     
     expected_values = total_cells * VALUES_PER_CELL
     min_success_values = int(expected_values * 0.9)  # Допускаем 10% потерь
@@ -233,6 +250,9 @@ def read_memory_cells(
         "x": x_all,
         "y": y_all,
         "errors": errors,
+        "cell_timings": cell_timings,
+        "slow_cells": slow_cells,
+        "slow_threshold_ms": slow_threshold_ms,
         "expected_values": expected_values,
         "success": len(x_all) >= min_success_values and len(y_all) >= min_success_values
     }
@@ -257,6 +277,7 @@ def check_modbus_raw(
     slave: int,
     start_cell: int = 0,
     end_cell: int = TOTAL_CELLS - 1,
+    slow_threshold_ms: int = DEFAULT_SLOW_CELL_MS,
     device_name: str = None,
     cancel_event: threading.Event = None,
     progress_callback: callable = None
@@ -281,6 +302,9 @@ def check_modbus_raw(
         },
         "expected_values": expected_values,
         "raw_values": {"x": [], "y": []},
+        "timing": {},
+        "slow_cells": [],
+        "cell_timings": [],
         "timestamp": time.time()
     }
     
@@ -309,6 +333,7 @@ def check_modbus_raw(
             slave=slave,
             start_cell=start_cell,
             end_cell=end_cell,
+            slow_threshold_ms=slow_threshold_ms,
             cancel_event=cancel_event,
             progress_callback=progress_callback
         )
@@ -341,6 +366,20 @@ def check_modbus_raw(
                 "y": read_result.get("y", [])
             }
         
+        cell_timings = read_result.get("cell_timings", [])
+        if isinstance(cell_timings, list):
+            timing_values = [entry.get("elapsed_ms", 0.0) for entry in cell_timings if isinstance(entry, dict)]
+            timing_stats = calculate_statistics(timing_values)
+            result["timing"] = {
+                "threshold_ms": read_result.get("slow_threshold_ms", slow_threshold_ms),
+                "count": timing_stats.get("count", 0),
+                "min_ms": timing_stats.get("min"),
+                "max_ms": timing_stats.get("max"),
+                "avg_ms": timing_stats.get("avg"),
+            }
+            result["cell_timings"] = cell_timings
+            result["slow_cells"] = read_result.get("slow_cells", [])
+
         if read_result.get("errors"):
             result["errors"].extend(read_result["errors"])
             
@@ -380,6 +419,27 @@ def format_modbus_result(result: dict) -> str:
         lines.append(f"   📉 Y: min={y['min']}, max={y['max']}, avg={y['avg']}")
     else:
         lines.append(f"   ⚠️ Нет данных для статистики")
+
+    timing = result.get("timing", {}) if isinstance(result.get("timing"), dict) else {}
+    slow_cells = result.get("slow_cells", []) if isinstance(result.get("slow_cells"), list) else []
+    if timing.get("count", 0):
+        lines.append(
+            "   ⏱ Тайминг: "
+            f"avg={timing.get('avg_ms', '—')} ms, "
+            f"max={timing.get('max_ms', '—')} ms, "
+            f"min={timing.get('min_ms', '—')} ms"
+        )
+        lines.append(
+            f"   🚦 Медленных ячеек (>{timing.get('threshold_ms', DEFAULT_SLOW_CELL_MS)} ms): {len(slow_cells)}"
+        )
+        for entry in slow_cells[:12]:
+            if not isinstance(entry, dict):
+                continue
+            lines.append(
+                f"      • Cell {entry.get('cell', '—')}: {entry.get('elapsed_ms', '—')} ms ({entry.get('status', '—')})"
+            )
+        if len(slow_cells) > 12:
+            lines.append(f"      • ... ещё {len(slow_cells) - 12}")
     
     # Ошибки (если есть)
     if result.get("errors"):
