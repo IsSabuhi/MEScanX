@@ -51,7 +51,7 @@ class AsyncApp:
         self.last_tk_results = []
         self.last_inc_results = []
         self.last_modbus_result = None
-        self.last_di15_result = None
+        self.last_di15_results = []
         self.cancel_di15_event = threading.Event()
 
         style = ttk.Style()
@@ -255,7 +255,7 @@ class AsyncApp:
             button = self.btn_tk_scan
             log_widget = self.result_tk
             progress_label = self.lbl_progress_tk
-        else:
+        elif tab == "inc":
             conn_type = self.inc_conn_type.get()
             address = self.entry_inc_addr.get().strip()
             port_str = self.entry_inc_port.get().strip()
@@ -263,6 +263,14 @@ class AsyncApp:
             button = self.btn_inc_scan
             log_widget = self.result_inc
             progress_label = self.lbl_progress_inc
+        else:
+            conn_type = self.di15_conn_type.get()
+            address = self.entry_di15_addr.get().strip()
+            port_str = self.entry_di15_port.get().strip()
+            range_text = self.entry_di15_scan_range.get().strip()
+            button = self.btn_di15_scan
+            log_widget = self.result_di15
+            progress_label = self.lbl_progress_di15
 
         if not address:
             messagebox.showwarning("Внимание", "Введите адрес устройства для сканирования.")
@@ -578,41 +586,44 @@ class AsyncApp:
         if not OPENPYXL_AVAILABLE:
             self._export_tree_to_excel(self.tree_di15, "DI15", self.result_di15)
             return
-        if not self.last_di15_result:
+        if not self.last_di15_results:
             self._export_tree_to_excel(self.tree_di15, "DI15", self.result_di15)
             return
         try:
             workbook, _, _ = self._build_base_export_workbook(self.tree_di15, self.result_di15)
-            result = self.last_di15_result if isinstance(self.last_di15_result, dict) else {}
 
-            details = workbook.create_sheet("DI15_Детали")
-            details_headers = ["Success", "Message", "Error", "StartedAt", "Timestamp", "DurationSec"]
-            details.append(details_headers)
+            details = workbook.create_sheet("DI15_Устройства")
+            headers = [
+                "Device", "Connection", "Slave", "Success",
+                "RawX", "RawY", "RotX", "RotY", "MeasureX", "MeasureY",
+                "Angle", "Time", "Error"
+            ]
+            details.append(headers)
             for cell in details[1]:
                 cell.font = Font(bold=True)
 
-            started_at = result.get("started_at")
-            timestamp = result.get("timestamp")
-            details.append([
-                "yes" if result.get("success") else "no",
-                result.get("message", ""),
-                result.get("error", ""),
-                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started_at)) if started_at else "—",
-                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(timestamp)) if timestamp else "—",
-                result.get("duration_sec", "—"),
-            ])
+            for res in self.last_di15_results:
+                timestamp = res.get("timestamp")
+                raw = res.get("raw", {}) if isinstance(res.get("raw"), dict) else {}
+                rot = res.get("rotated", {}) if isinstance(res.get("rotated"), dict) else {}
+                measure = res.get("measure", {}) if isinstance(res.get("measure"), dict) else {}
+                details.append([
+                    res.get("device", "Unknown"),
+                    f"{str(res.get('connection_type', 'tcp')).upper()}:{res.get('ip', '—')}",
+                    res.get("slave", "—"),
+                    "yes" if res.get("success") else "no",
+                    raw.get("x", "—"),
+                    raw.get("y", "—"),
+                    rot.get("x", "—"),
+                    rot.get("y", "—"),
+                    measure.get("x", "—"),
+                    measure.get("y", "—"),
+                    res.get("angle", 0),
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(timestamp)) if timestamp else "—",
+                    res.get("error", "")
+                ])
+
             self._autofit_sheet(details, max_width=100)
-
-            steps = result.get("steps", [])
-            if isinstance(steps, list) and steps:
-                steps_sheet = workbook.create_sheet("DI15_Шаги")
-                steps_sheet.append(["#", "Step"])
-                for cell in steps_sheet[1]:
-                    cell.font = Font(bold=True)
-                for idx, step in enumerate(steps, start=1):
-                    steps_sheet.append([idx, str(step)])
-                self._autofit_sheet(steps_sheet, max_width=120)
-
             file_path = self._select_export_path("DI15_Detailed")
             if not file_path:
                 return
@@ -688,21 +699,27 @@ class AsyncApp:
             )
         )
 
-    def _populate_di15_tree(self, result):
+    def _populate_di15_tree(self, results):
         self._clear_tree(self.tree_di15)
-        if not isinstance(result, dict):
+        if not isinstance(results, list):
             return
-        self.tree_di15.insert(
-            "",
-            tk.END,
-            values=(
-                "✅" if result.get("success") else "❌",
-                result.get("duration_sec", "—"),
-                len(result.get("steps", [])) if isinstance(result.get("steps"), list) else 0,
-                result.get("error", "—") if not result.get("success") else "—",
-                time.strftime("%H:%M:%S", time.localtime(result.get("timestamp", time.time())))
+        for res in results:
+            if not isinstance(res, dict):
+                continue
+            connection = f"{str(res.get('connection_type', 'tcp')).upper()}:{res.get('address', '—')}:{res.get('port', '—')}"
+            self.tree_di15.insert(
+                "",
+                tk.END,
+                values=(
+                    res.get("slave", "—"),
+                    connection,
+                    "✅" if res.get("success") else "❌",
+                    res.get("measure", {}).get("x", "—") if isinstance(res.get("measure"), dict) else "—",
+                    res.get("measure", {}).get("y", "—") if isinstance(res.get("measure"), dict) else "—",
+                    res.get("error", "—"),
+                    time.strftime("%H:%M:%S", time.localtime(res.get("timestamp", time.time())))
+                )
             )
-        )
 
     # ==================== ОКНО "О ПРОГРАММЕ" ====================
     def open_about_window(self):
@@ -1155,9 +1172,17 @@ class AsyncApp:
         slave_frame = ttk.Frame(params_frame)
         slave_frame.pack(fill='x', padx=5, pady=2)
         ttk.Label(slave_frame, text="Slave ID:", width=12).pack(side='left')
-        self.entry_di15_slave = ttk.Entry(slave_frame, width=10)
+        self.entry_di15_slave = ttk.Entry(slave_frame, width=30)
         self.entry_di15_slave.pack(side='left', padx=5)
-        self.entry_di15_slave.insert(0, "1")
+        self.entry_di15_slave.insert(0, "1,2,3")
+        self.lbl_di15_slave_hint = ttk.Label(
+            slave_frame,
+            text="💡 Формат: 1,2,5-10",
+            font=("Segoe UI", 8),
+            foreground="#666"
+        )
+        self.lbl_di15_slave_hint.pack(side='left', padx=(10, 0))
+        self.entry_di15_slave.bind("<KeyRelease>", lambda _e: self._update_slave_hint(self.entry_di15_slave, self.lbl_di15_slave_hint))
         ttk.Label(slave_frame, text="Имя (опц.):", width=12).pack(side='left', padx=(15, 0))
         self.entry_di15_name = ttk.Entry(slave_frame, width=20)
         self.entry_di15_name.pack(side='left', padx=5)
@@ -1197,15 +1222,17 @@ class AsyncApp:
         table_frame.pack(fill='x', padx=10, pady=5)
         self.tree_di15 = ttk.Treeview(
             table_frame,
-            columns=("status", "duration", "steps", "error", "time"),
+            columns=("slave", "connection", "status", "x", "y", "error", "time"),
             show="headings",
-            height=4
+            height=6
         )
         for col, title, width in [
+            ("slave", "Slave", 80),
+            ("connection", "Подключение", 170),
             ("status", "Статус", 80),
-            ("duration", "Длительность, c", 120),
-            ("steps", "Шагов", 90),
-            ("error", "Ошибка", 260),
+            ("x", "X", 90),
+            ("y", "Y", 90),
+            ("error", "Ошибка", 250),
             ("time", "Время", 100),
         ]:
             self.tree_di15.heading(col, text=title)
@@ -1216,6 +1243,7 @@ class AsyncApp:
         self.result_di15.pack(fill='both', expand=True, padx=10, pady=(0, 5))
         self.result_di15.config(state='disabled')
 
+        self._update_slave_hint(self.entry_di15_slave, self.lbl_di15_slave_hint)
         self._toggle_di15_fields()
         self._update_status_indicator('di15', 'idle')
 
@@ -1479,38 +1507,48 @@ class AsyncApp:
         conn_type = self.di15_conn_type.get()
         address = self.entry_di15_addr.get().strip()
         port_str = self.entry_di15_port.get().strip()
-        slave_str = self.entry_di15_slave.get().strip()
-        device_name = self.entry_di15_name.get().strip() or "DI15_Line"
+        slaves_input = self.entry_di15_slave.get().strip()
+        slave_ids, invalid_tokens = self._parse_slave_input(slaves_input)
+        base_name = self.entry_di15_name.get().strip()
 
         if not address:
             messagebox.showwarning("Внимание", "Введите адрес/COM-порт для DI15.")
             return
         try:
             port = int(port_str)
-            slave = int(slave_str) if slave_str else 1
         except ValueError:
-            messagebox.showerror("Ошибка", "Port/Скорость и Slave ID должны быть числами.")
+            messagebox.showerror("Ошибка", "Port/Скорость должны быть числом.")
             return
+        if not slaves_input:
+            messagebox.showwarning("Внимание", "Введите хотя бы один Slave ID для DI15.")
+            return
+        if not slave_ids:
+            messagebox.showerror("Ошибка", "Не удалось распознать ни одного корректного Slave ID.")
+            return
+        if invalid_tokens:
+            messagebox.showwarning("Внимание", f"Некоторые значения проигнорированы: {', '.join(invalid_tokens[:5])}")
+
+        device_name = self._build_run_device_name(base_name, "DI15_Line", slave_ids)
 
         self.cancel_di15_event.clear()
         self._update_status_indicator('di15', 'running')
-        self._set_summary("di15", total=1, success=0, errors=0, running=1, last_run=time.strftime("%H:%M:%S"))
+        self._set_summary("di15", total=len(slave_ids), success=0, errors=0, running=len(slave_ids), last_run=time.strftime("%H:%M:%S"))
         self.btn_di15_start.config(state='disabled')
         self.btn_di15_stop.config(state='normal')
         self.progress_di15['value'] = 0
-        self.last_di15_result = None
+        self.last_di15_results = []
         self._clear_tree(self.tree_di15)
         self.result_di15.config(state='normal')
         self.result_di15.delete('1.0', tk.END)
         self.result_di15.insert(
             tk.END,
-            f"🔄 DI15 {conn_type.upper()}:{address}:{port} | Slave={slave} | Name={device_name}\n"
+            f"🔄 DI15 {conn_type.upper()}:{address}:{port} (Slave: {','.join(map(str, slave_ids))}) | Name={device_name}\n"
         )
         self.result_di15.config(state='disabled')
 
         threading.Thread(
             target=self._run_di15_check,
-            args=(conn_type, address, port, slave, device_name),
+            args=(conn_type, address, port, slave_ids, device_name),
             daemon=True,
             name="DI15_Thread"
         ).start()
@@ -1520,25 +1558,28 @@ class AsyncApp:
             self.cancel_di15_event.set()
             self._append_text(self.result_di15, "⚠️ Отправка сигнала остановки DI15...")
 
-    def _run_di15_check(self, conn_type, address, port, slave, device_name):
+    def _run_di15_check(self, conn_type, address, port, slave_ids, device_name):
         started = time.time()
         try:
             def on_progress(msg, pct):
                 self.queue.put(('di15_progress', msg, pct))
 
-            result = di15_checker.run_di15_check(
+            results = di15_checker.check_di15_manual(
                 connection_type=conn_type,
                 address=address,
                 port=port,
-                slave=slave,
+                slaves=slave_ids,
                 device_name=device_name,
                 cancel_event=self.cancel_di15_event,
                 progress_callback=on_progress,
             )
-            if isinstance(result, dict):
-                result["duration_sec"] = round(max(time.time() - started, 0), 3)
-            self.queue.put(('di15_data', result))
-            self.queue.put(('di15_result', di15_checker.format_di15_result(result)))
+            elapsed = round(max(time.time() - started, 0), 3)
+            if isinstance(results, list):
+                for res in results:
+                    if isinstance(res, dict):
+                        res["duration_sec"] = elapsed
+            self.queue.put(('di15_data', results))
+            self.queue.put(('di15_result', di15_checker.format_di15_result(results)))
         except Exception as e:
             self.queue.put(('di15_result', f"❌ DI15 ошибка: {str(e)}"))
             self.queue.put(('di15_error', None))
@@ -1824,11 +1865,12 @@ class AsyncApp:
                     self.result_di15.see(tk.END)
                     self.result_di15.config(state='disabled')
                 elif etype == 'di15_data':
-                    result = event[1]
-                    self.last_di15_result = result
-                    self._populate_di15_tree(result)
-                    success = bool(result.get("success")) if isinstance(result, dict) else False
-                    self._set_summary('di15', total=1, success=1 if success else 0, errors=0 if success else 1, running=0)
+                    results = event[1] if isinstance(event[1], list) else []
+                    self.last_di15_results = results
+                    self._populate_di15_tree(results)
+                    total = len(results)
+                    success = sum(1 for r in results if isinstance(r, dict) and r.get("success"))
+                    self._set_summary('di15', total=total, success=success, errors=max(total - success, 0), running=0)
                 elif etype == 'di15_progress':
                     if hasattr(self, 'progress_di15'):
                         self.progress_di15['value'] = event[2]
