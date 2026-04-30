@@ -1176,18 +1176,6 @@ class AsyncApp:
         self.frame_di15 = frame
         self.notebook.add(frame, text='🧩 DI15')
 
-        ttk.Label(
-            frame,
-            text="DI15 — каркас вкладки",
-            font=("Segoe UI", 12, "bold")
-        ).pack(anchor='w', padx=12, pady=(12, 6))
-
-        ttk.Label(
-            frame,
-            text="Здесь можно добавить вашу логику опроса и обработки данных.",
-            foreground="#666"
-        ).pack(anchor='w', padx=12)
-
         params_frame = ttk.LabelFrame(frame, text="Параметры подключения")
         params_frame.pack(fill='x', padx=10, pady=5)
 
