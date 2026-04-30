@@ -1,35 +1,77 @@
+import binascii
 import logging
-import math
-import struct
+import socket
 import threading
 import time
 from typing import Callable, Optional
-
-from pymodbus.client import ModbusSerialClient
-from pymodbus.client import ModbusTcpClient as ModbusClient
-from pymodbus.exceptions import ConnectionException, ModbusException
-from pymodbus.transaction import ModbusRtuFramer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
 
-def deg2rad(degrees: float) -> float:
-    return degrees * math.pi / 180
+IDENTITY_BYTE = 119
+PACKET_LEN = 4
+SOCKET_TIMEOUT = 5
+RETRY_COUNT = 3
 
 
-def func_routed(f_x: float, f_y: float, angle: float = 0) -> tuple[float, float]:
-    rad_angle = deg2rad(angle)
-    cos_a, sin_a = math.cos(rad_angle), math.sin(rad_angle)
-    new_x = f_x * cos_a + f_y * sin_a
-    new_y = f_y * cos_a - f_x * sin_a
-    return new_x, new_y
+def hex_convert(value: int) -> str:
+    return format(int(value) & 0xFF, "02x")
 
 
-def decode_di15_registers(registers: list[int]) -> tuple[int, int]:
-    x_bytes = struct.pack("<H", registers[0]) + struct.pack("<H", registers[1])
-    y_bytes = struct.pack("<H", registers[2]) + struct.pack("<H", registers[3])
-    return struct.unpack("<i", x_bytes)[0], struct.unpack("<i", y_bytes)[0]
+def _try_connect(host: str, port: int, timeout: float) -> bool:
+    sock = None
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect((host, port))
+        return True
+    except Exception:
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def _build_request(slave: int, code_message: int) -> bytes:
+    summ = (slave + code_message + PACKET_LEN) & 0xFF
+    message = (
+        hex_convert(IDENTITY_BYTE)
+        + hex_convert(PACKET_LEN)
+        + hex_convert(slave)
+        + hex_convert(code_message)
+        + hex_convert(summ)
+    )
+    return binascii.unhexlify(message)
+
+
+def _decode_angle_from_part(part: bytes) -> Optional[float]:
+    if not part or len(part) < 9:
+        return None
+    hex_payload = part.hex()
+    base_value = hex_payload[10:12] + "." + hex_payload[12:16]
+    value = float(base_value)
+    if part[4] == 16:
+        value *= -1
+    return value
+
+
+def _query_value(client_socket: socket.socket, request_bytes: bytes) -> bytes:
+    part = b""
+    for _ in range(RETRY_COUNT):
+        try:
+            client_socket.sendall(request_bytes)
+            time.sleep(1)
+            part = client_socket.recv(9)
+            if part:
+                return part
+        except Exception:
+            time.sleep(1)
+            continue
+    return part
 
 
 def parse_slave_list(slave_input: str) -> list[int]:
@@ -52,76 +94,79 @@ def parse_slave_list(slave_input: str) -> list[int]:
     return sorted(s for s in slaves if 1 <= s <= 247) or [1]
 
 
-def _create_client(connection_type: str, address: str, port: int):
-    if connection_type == "com":
-        return ModbusSerialClient(
-            port=address,
-            baudrate=port,
-            framer=ModbusRtuFramer,
-            timeout=3,
-        )
-    return ModbusClient(
-        host=address,
-        port=port,
-        framer=ModbusRtuFramer,
-        timeout=3,
-        retries=1,
-    )
-
-
 def read_di15_device_manual(
     address: str,
     port: int,
     slave: int,
-    angle: float = 0,
     device_name: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
     connection_type: str = "tcp",
 ) -> dict:
+    if connection_type != "tcp":
+        return {
+            "error": "DI15 протокол поддерживает только TCP/IP в текущей реализации.",
+            "success": False,
+            "device": device_name or f"DI15@TCP:{address}:{port}(S{slave})",
+        }
     if device_name is None:
         device_name = f"DI15@{connection_type.upper()}:{address}:{port}(S{slave})"
     try:
         if cancel_event and cancel_event.is_set():
             return {"error": "Операция отменена", "success": False, "device": device_name}
-
-        client = _create_client(connection_type, address, port)
-        if not client.connect():
+        if not _try_connect(address, port, SOCKET_TIMEOUT):
             return {
                 "error": f"Connection failed: {connection_type.upper()}:{address}:{port}",
                 "success": False,
                 "device": device_name,
             }
 
-        if cancel_event and cancel_event.is_set():
-            client.close()
-            return {"error": "Операция отменена", "success": False, "device": device_name}
+        client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        client_socket.settimeout(SOCKET_TIMEOUT)
+        client_socket.connect((address, port))
+        try:
+            if cancel_event and cancel_event.is_set():
+                return {"error": "Операция отменена", "success": False, "device": device_name}
 
-        result = client.read_holding_registers(0, 4, slave=slave)
-        client.close()
-        if result.isError():
-            return {"error": f"Read error: {result}", "success": False, "device": device_name}
-        if len(result.registers) < 4:
-            return {"error": f"Недостаточно регистров: {len(result.registers)}/4", "success": False, "device": device_name}
+            part_x = _query_value(client_socket, _build_request(slave, code_message=1))
+            if not part_x or len(part_x) < 9 or part_x[3] != 129 or part_x[2] != slave:
+                return {"error": "Некорректный ответ по X", "success": False, "device": device_name}
 
-        x_raw, y_raw = decode_di15_registers(result.registers)
-        x_rot, y_rot = func_routed(float(x_raw), float(y_raw), angle=angle)
-        measure_x = x_rot / 1000 / 3600
-        measure_y = y_rot / 1000 / 3600
-        return {
-            "success": True,
-            "device": device_name,
-            "connection_type": connection_type,
-            "address": address,
-            "ip": f"{address}:{port}",
-            "slave": slave,
-            "raw": {"x": x_raw, "y": y_raw},
-            "rotated": {"x": round(x_rot, 2), "y": round(y_rot, 2)},
-            "measure": {"x": round(measure_x, 3), "y": round(measure_y, 3)},
-            "angle": angle,
-            "timestamp": int(time.time()),
-        }
-    except (ConnectionException, ModbusException) as e:
-        return {"error": f"Modbus error: {str(e)}", "success": False, "device": device_name}
+            x = _decode_angle_from_part(part_x)
+            if x is None:
+                return {"error": "Не удалось декодировать X", "success": False, "device": device_name}
+            dx = x * 3600
+
+            if cancel_event and cancel_event.is_set():
+                return {"error": "Операция отменена", "success": False, "device": device_name}
+
+            time.sleep(2)
+            part_y = _query_value(client_socket, _build_request(slave, code_message=2))
+            if not part_y or len(part_y) < 9 or part_y[3] != 130 or part_y[2] != slave:
+                return {"error": "Некорректный ответ по Y", "success": False, "device": device_name}
+
+            y = _decode_angle_from_part(part_y)
+            if y is None:
+                return {"error": "Не удалось декодировать Y", "success": False, "device": device_name}
+            dy = y * 3600
+
+            return {
+                "success": True,
+                "device": device_name,
+                "connection_type": connection_type,
+                "address": address,
+                "ip": f"{address}:{port}",
+                "slave": slave,
+                "raw": {"x": round(x, 4), "y": round(y, 4)},
+                "rotated": {"x": round(x, 4), "y": round(y, 4)},
+                "measure": {"x": round(x, 4), "y": round(y, 4)},
+                "dx_dy": {"dx": int(dx), "dy": int(dy)},
+                "timestamp": int(time.time()),
+            }
+        finally:
+            try:
+                client_socket.close()
+            except Exception:
+                pass
     except Exception as e:
         logger.error(f"Критическая ошибка {device_name}: {str(e)}", exc_info=True)
         return {"error": str(e), "success": False, "device": device_name}
@@ -131,7 +176,6 @@ def check_di15_manual(
     ip: str,
     port: int,
     slaves: str | list[int] = "1",
-    angle: float = 0,
     device_name: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
     progress_callback: Optional[Callable[[str, float], None]] = None,
@@ -166,7 +210,6 @@ def check_di15_manual(
             address=ip,
             port=port,
             slave=slave,
-            angle=angle,
             device_name=slave_name,
             cancel_event=cancel_event,
             connection_type=connection_type,
