@@ -28,6 +28,8 @@ TOTAL_CELLS = 64
 DEFAULT_TIMEOUT = 5
 DEFAULT_BAUDRATE = 115200
 DEFAULT_SLOW_CELL_MS = 500
+DEVICE_SI_REGISTER = 27
+MODBUS_FUNC_READ_HOLDING = 0x03
 
 def hex_convert(value: int) -> str:
     """Конвертирует целое число в hex-строку (2 символа)."""
@@ -73,6 +75,86 @@ def build_modbus_request(slave: int, memory_cell: int, packets: int = 1) -> byte
     checksum_hex = format(int.from_bytes(checksum_swapped, byteorder='big'), "04X")
     
     return binascii.unhexlify(message + checksum_hex)
+
+
+def build_holding_register_request(slave: int, register_addr: int, count: int = 1) -> bytes:
+    """Строит стандартный Modbus-RTU запрос чтения holding-регистров (0x03)."""
+    frame = bytes([
+        slave & 0xFF,
+        MODBUS_FUNC_READ_HOLDING,
+        (register_addr >> 8) & 0xFF,
+        register_addr & 0xFF,
+        (count >> 8) & 0xFF,
+        count & 0xFF,
+    ])
+    checksum = crc16_ccitt(frame)
+    return frame + reverse_byte_order(checksum)
+
+
+def _read_exact(
+    connection: Union[socket.socket, 'serial.Serial'],
+    is_tcp: bool,
+    size: int,
+    timeout: float = DEFAULT_TIMEOUT
+) -> bytes:
+    """Читает ровно size байт или меньше по таймауту."""
+    data = b""
+    started = time.time()
+    while len(data) < size and (time.time() - started) <= timeout:
+        try:
+            chunk = connection.recv(size - len(data)) if is_tcp else connection.read(size - len(data))
+        except Exception:
+            break
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def read_device_si_register(
+    connection: Union[socket.socket, 'serial.Serial'],
+    is_tcp: bool,
+    slave: int,
+    register_addr: int = DEVICE_SI_REGISTER
+) -> Optional[int]:
+    """
+    Пытается прочитать номер СИ из holding-регистра.
+    Возвращает None, если устройство не поддерживает запрос.
+    """
+    request = build_holding_register_request(slave, register_addr, count=1)
+    for _ in range(3):
+        try:
+            if is_tcp:
+                connection.sendall(request)
+            else:
+                connection.reset_input_buffer()
+                connection.write(request)
+
+            header = _read_exact(connection, is_tcp, 3)
+            if len(header) < 3:
+                continue
+
+            slave_rx, func_rx, count_or_exc = header[0], header[1], header[2]
+            if slave_rx != (slave & 0xFF):
+                continue
+
+            # Exception response: [slave][0x83][exception_code][crc_lo][crc_hi]
+            if func_rx == (MODBUS_FUNC_READ_HOLDING | 0x80):
+                _read_exact(connection, is_tcp, 2)
+                continue
+
+            if func_rx != MODBUS_FUNC_READ_HOLDING or count_or_exc < 2:
+                continue
+
+            tail = _read_exact(connection, is_tcp, count_or_exc + 2)  # data + crc
+            if len(tail) < count_or_exc + 2:
+                continue
+
+            data = tail[:count_or_exc]
+            return struct.unpack(">H", data[:2])[0]
+        except Exception:
+            continue
+    return None
 
 
 def parse_modbus_response(response: bytes, expected_slave: int) -> Optional[dict]:
@@ -293,6 +375,7 @@ def check_modbus_raw(
         "device": device_name,
         "connection": f"{connection_type.upper()}:{address}:{port}",
         "slave": slave,
+        "device_si": None,
         "success": False,
         "errors": [],
         "statistics": {},
@@ -324,6 +407,9 @@ def check_modbus_raw(
         if cancel_event and cancel_event.is_set():
             result["errors"].append("Отменено перед прочтением")
             return result
+
+        # Доп. идентификация устройства (не влияет на успешность основного опроса)
+        result["device_si"] = read_device_si_register(conn, is_tcp, slave, DEVICE_SI_REGISTER)
         
         # Чтение данных
         logger.info(f"Чтение ячеек {start_cell}-{end_cell} (Slave={slave})...")
@@ -408,6 +494,8 @@ def format_modbus_result(result: dict) -> str:
     status = "✅" if result.get("success") else "❌"
     lines.append(f"{status} {result['device']} ({result['connection']})")
     lines.append(f"   Slave: {result['slave']} | 🕐 {time.strftime('%H:%M:%S', time.localtime(result['timestamp']))}")
+    si_value = result.get("device_si")
+    lines.append(f"   🏷️ Номер СИ: {si_value if si_value is not None else '—'}")
     
     # Статистика
     stats = result.get("statistics", {})

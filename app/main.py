@@ -541,7 +541,7 @@ class AsyncApp:
 
             details = workbook.create_sheet("Modbus_Детали")
             details_headers = [
-                "Device", "Connection", "Slave", "Success",
+                "Device", "Connection", "Slave", "DeviceSI", "Success",
                 "StartCell", "EndCell", "ExpectedValues",
                 "ReadX", "ReadY", "X_min", "X_max", "X_avg", "Y_min", "Y_max", "Y_avg",
                 "AvgCellMs", "MaxCellMs", "SlowCellsCount", "SlowThresholdMs",
@@ -555,6 +555,7 @@ class AsyncApp:
                 result.get("device", "Unknown"),
                 result.get("connection", "—"),
                 result.get("slave", "—"),
+                result.get("device_si", "—") if result.get("device_si") is not None else "—",
                 "yes" if result.get("success") else "no",
                 read_range.get("start_cell", "—"),
                 read_range.get("end_cell", "—"),
@@ -735,6 +736,7 @@ class AsyncApp:
             tk.END,
             values=(
                 result.get("slave", "—"),
+                result.get("device_si", "—") if result.get("device_si") is not None else "—",
                 "✅" if result.get("success") else "❌",
                 x_count,
                 len(result.get("errors", [])),
@@ -1460,12 +1462,13 @@ class AsyncApp:
         table_frame.pack(fill='x', padx=10, pady=5)
         self.tree_modbus = ttk.Treeview(
             table_frame,
-            columns=("slave", "status", "read", "errors", "time"),
+            columns=("slave", "device_si", "status", "read", "errors", "time"),
             show="headings",
             height=4
         )
         for col, title, width in [
             ("slave", "Slave", 80),
+            ("device_si", "Номер СИ", 110),
             ("status", "Статус", 80),
             ("read", "Прочитано", 120),
             ("errors", "Ошибок", 100),
