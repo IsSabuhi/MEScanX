@@ -1,9 +1,9 @@
 import binascii
 import socket
 
-from pymodbus.client import ModbusTcpClient, ModbusSerialClient
+from pymodbus.client import ModbusSerialClient, ModbusTcpClient
+from pymodbus.exceptions import ConnectionException, ModbusException
 from pymodbus.transaction import ModbusRtuFramer
-from pymodbus.exceptions import ModbusException, ConnectionException
 
 try:
     import serial
@@ -16,6 +16,8 @@ except ImportError:
 DI15_IDENTITY_BYTE = 119
 DI15_PACKET_LEN = 4
 DI15_RESPONSE_SIZE = 9
+ACC_FUNCTION_CODE = 203
+ACC_RESPONSE_SIZE = 282
 
 
 def _normalize_serial_port(port_name: str) -> str:
@@ -24,7 +26,7 @@ def _normalize_serial_port(port_name: str) -> str:
     return port_name
 
 
-def _build_client(connection_type: str, address: str, port: int, timeout: float):
+def _build_modbus_client(connection_type: str, address: str, port: int, timeout: float):
     conn_type = (connection_type or "tcp").lower()
     if conn_type == "com":
         serial_port = _normalize_serial_port(address)
@@ -51,7 +53,28 @@ def _hex_convert(value: int) -> str:
     return format(int(value) & 0xFF, "02x")
 
 
-def _build_di15_request(slave_id: int, code_message: int = 1) -> bytes:
+def _probe_modbus_slave(client, slave_id: int, probe_registers: tuple[int, ...]) -> tuple[bool, str]:
+    for register in probe_registers:
+        try:
+            response = client.read_holding_registers(register, 1, slave=slave_id)
+            if response and not response.isError():
+                return True, f"holding@0x{register:04X}"
+        except (ConnectionException, ModbusException, OSError):
+            continue
+        except Exception:
+            continue
+        try:
+            response = client.read_input_registers(register, 1, slave=slave_id)
+            if response and not response.isError():
+                return True, f"input@0x{register:04X}"
+        except (ConnectionException, ModbusException, OSError):
+            continue
+        except Exception:
+            continue
+    return False, "нет ответа по Modbus probe"
+
+
+def _build_di15_request(slave_id: int, code_message: int) -> bytes:
     summ = (slave_id + code_message + DI15_PACKET_LEN) & 0xFF
     message = (
         _hex_convert(DI15_IDENTITY_BYTE)
@@ -63,18 +86,20 @@ def _build_di15_request(slave_id: int, code_message: int = 1) -> bytes:
     return binascii.unhexlify(message)
 
 
-def _probe_di15_tcp(address: str, port: int, slave_id: int, timeout: float) -> bool:
-    request = _build_di15_request(slave_id, code_message=1)
+def _probe_di15_tcp(address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
     sock = None
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(timeout)
         sock.connect((address, port))
-        sock.sendall(request)
-        response = sock.recv(DI15_RESPONSE_SIZE)
-        return bool(response and len(response) >= DI15_RESPONSE_SIZE and response[2] == slave_id and response[3] == 129)
-    except Exception:
-        return False
+        for code_message, expected_code in ((1, 129), (2, 130)):
+            sock.sendall(_build_di15_request(slave_id, code_message=code_message))
+            response = sock.recv(DI15_RESPONSE_SIZE)
+            if response and len(response) >= DI15_RESPONSE_SIZE and response[2] == slave_id and response[3] == expected_code:
+                return True, f"di15-code{code_message}"
+        return False, "нет валидного DI15 ответа"
+    except Exception as e:
+        return False, f"ошибка DI15 TCP: {e}"
     finally:
         if sock is not None:
             try:
@@ -83,11 +108,9 @@ def _probe_di15_tcp(address: str, port: int, slave_id: int, timeout: float) -> b
                 pass
 
 
-def _probe_di15_com(address: str, port: int, slave_id: int, timeout: float) -> bool:
+def _probe_di15_com(address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
     if not SERIAL_AVAILABLE:
-        return False
-
-    request = _build_di15_request(slave_id, code_message=1)
+        return False, "pyserial не установлен"
     serial_port = _normalize_serial_port(address)
     ser = None
     try:
@@ -99,12 +122,15 @@ def _probe_di15_com(address: str, port: int, slave_id: int, timeout: float) -> b
             stopbits=serial.STOPBITS_ONE,
             bytesize=serial.EIGHTBITS,
         )
-        ser.reset_input_buffer()
-        ser.write(request)
-        response = ser.read(DI15_RESPONSE_SIZE)
-        return bool(response and len(response) >= DI15_RESPONSE_SIZE and response[2] == slave_id and response[3] == 129)
-    except Exception:
-        return False
+        for code_message, expected_code in ((1, 129), (2, 130)):
+            ser.reset_input_buffer()
+            ser.write(_build_di15_request(slave_id, code_message=code_message))
+            response = ser.read(DI15_RESPONSE_SIZE)
+            if response and len(response) >= DI15_RESPONSE_SIZE and response[2] == slave_id and response[3] == expected_code:
+                return True, f"di15-code{code_message}"
+        return False, "нет валидного DI15 ответа"
+    except Exception as e:
+        return False, f"ошибка DI15 COM: {e}"
     finally:
         if ser is not None:
             try:
@@ -113,24 +139,104 @@ def _probe_di15_com(address: str, port: int, slave_id: int, timeout: float) -> b
                 pass
 
 
-def _probe_di15_slave(connection_type: str, address: str, port: int, slave_id: int, timeout: float) -> bool:
+def _probe_di15_slave(connection_type: str, address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
     conn_type = (connection_type or "tcp").lower()
     if conn_type == "com":
         return _probe_di15_com(address, port, slave_id, timeout)
     return _probe_di15_tcp(address, port, slave_id, timeout)
 
 
-def _probe_slave(client, slave_id: int, probe_registers: tuple[int, ...]) -> bool:
-    for register in probe_registers:
-        try:
-            response = client.read_holding_registers(register, 1, slave=slave_id)
-            if response and not response.isError():
-                return True
-        except (ConnectionException, ModbusException, OSError):
-            continue
-        except Exception:
-            continue
-    return False
+def _crc16_ccitt(data: bytes, poly: int = 0x1021) -> int:
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = (crc << 1) ^ poly
+            else:
+                crc = crc << 1
+            crc &= 0xFFFF
+    return crc
+
+
+def _reverse_byte_order(two_bytes: bytes) -> bytes:
+    ba = bytearray(two_bytes)
+    ba.reverse()
+    return bytes(ba)
+
+
+def _build_acc_request(slave_id: int, memory_cell: int = 0, packets: int = 1) -> bytes:
+    message = _hex_convert(slave_id) + _hex_convert(ACC_FUNCTION_CODE) + _hex_convert(memory_cell) + _hex_convert(packets)
+    data = bytes.fromhex(message)
+    checksum = _crc16_ccitt(data)
+    checksum_swapped = _reverse_byte_order(checksum.to_bytes(2, byteorder="big"))
+    checksum_hex = format(int.from_bytes(checksum_swapped, byteorder="big"), "04X")
+    return binascii.unhexlify(message + checksum_hex)
+
+
+def _probe_acc_tcp(address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
+    sock = None
+    try:
+        request = _build_acc_request(slave_id, memory_cell=0, packets=1)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect((address, port))
+        sock.sendall(request)
+        response = b""
+        while len(response) < ACC_RESPONSE_SIZE:
+            part = sock.recv(ACC_RESPONSE_SIZE)
+            if not part:
+                break
+            response += part
+        if len(response) >= ACC_RESPONSE_SIZE and response[:2].hex() == (_hex_convert(slave_id) + _hex_convert(ACC_FUNCTION_CODE)):
+            return True, "acc-raw-cell0"
+        return False, "нет валидного ACC raw ответа"
+    except Exception as e:
+        return False, f"ошибка ACC TCP: {e}"
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def _probe_acc_com(address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
+    if not SERIAL_AVAILABLE:
+        return False, "pyserial не установлен"
+    serial_port = _normalize_serial_port(address)
+    ser = None
+    try:
+        request = _build_acc_request(slave_id, memory_cell=0, packets=1)
+        ser = serial.Serial(
+            port=serial_port,
+            baudrate=port,
+            timeout=timeout,
+            parity=serial.PARITY_NONE,
+            stopbits=serial.STOPBITS_ONE,
+            bytesize=serial.EIGHTBITS,
+        )
+        ser.reset_input_buffer()
+        ser.write(request)
+        response = ser.read(ACC_RESPONSE_SIZE)
+        if len(response) >= ACC_RESPONSE_SIZE and response[:2].hex() == (_hex_convert(slave_id) + _hex_convert(ACC_FUNCTION_CODE)):
+            return True, "acc-raw-cell0"
+        return False, "нет валидного ACC raw ответа"
+    except Exception as e:
+        return False, f"ошибка ACC COM: {e}"
+    finally:
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+
+
+def _probe_acc_slave(connection_type: str, address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
+    conn_type = (connection_type or "tcp").lower()
+    if conn_type == "com":
+        return _probe_acc_com(address, port, slave_id, timeout)
+    return _probe_acc_tcp(address, port, slave_id, timeout)
 
 
 def scan_slave_availability(
@@ -140,7 +246,7 @@ def scan_slave_availability(
     slave_ids: list[int] | None = None,
     start_slave: int = 1,
     end_slave: int = 247,
-    timeout: float = 0.35,
+    timeout: float = 0.8,
     probe_registers: tuple[int, ...] = (0x1000, 0x0000, 0x0001),
     cancel_event=None,
     progress_callback=None,
@@ -148,42 +254,16 @@ def scan_slave_availability(
 ) -> dict:
     if slave_ids is None:
         slave_ids = list(range(start_slave, end_slave + 1))
-
     if not slave_ids:
-        return {
-            "success": False,
-            "error": "Список Slave пуст.",
-            "occupied": [],
-            "free": [],
-            "total": 0,
-        }
+        return {"success": False, "error": "Список Slave пуст.", "occupied": [], "free": [], "total": 0, "details": []}
 
     occupied = []
     free = []
+    details = []
     total = len(slave_ids)
 
-    if protocol == "di15":
-        for idx, slave in enumerate(slave_ids, start=1):
-            if cancel_event and cancel_event.is_set():
-                return {
-                    "success": False,
-                    "error": "Операция отменена пользователем",
-                    "occupied": occupied,
-                    "free": free + slave_ids[idx - 1 :],
-                    "total": total,
-                }
-
-            is_occupied = _probe_di15_slave(connection_type, address, port, slave, timeout)
-            if is_occupied:
-                occupied.append(slave)
-            else:
-                free.append(slave)
-
-            if progress_callback:
-                pct = idx / total * 100
-                progress_callback(f"Проверка DI15 Slave {slave} ({idx}/{total})", pct)
-    else:
-        client = _build_client(connection_type, address, port, timeout)
+    if protocol == "modbus":
+        client = _build_modbus_client(connection_type, address, port, timeout)
         if not client.connect():
             return {
                 "success": False,
@@ -191,8 +271,8 @@ def scan_slave_availability(
                 "occupied": [],
                 "free": slave_ids,
                 "total": len(slave_ids),
+                "details": [],
             }
-
         try:
             for idx, slave in enumerate(slave_ids, start=1):
                 if cancel_event and cancel_event.is_set():
@@ -202,14 +282,14 @@ def scan_slave_availability(
                         "occupied": occupied,
                         "free": free + slave_ids[idx - 1 :],
                         "total": total,
+                        "details": details,
                     }
-
-                is_occupied = _probe_slave(client, slave, probe_registers)
+                is_occupied, source = _probe_modbus_slave(client, slave, probe_registers)
                 if is_occupied:
                     occupied.append(slave)
                 else:
                     free.append(slave)
-
+                details.append({"slave": slave, "occupied": is_occupied, "source": source})
                 if progress_callback:
                     pct = idx / total * 100
                     progress_callback(f"Проверка Slave {slave} ({idx}/{total})", pct)
@@ -218,6 +298,33 @@ def scan_slave_availability(
                 client.close()
             except Exception:
                 pass
+    else:
+        for idx, slave in enumerate(slave_ids, start=1):
+            if cancel_event and cancel_event.is_set():
+                return {
+                    "success": False,
+                    "error": "Операция отменена пользователем",
+                    "occupied": occupied,
+                    "free": free + slave_ids[idx - 1 :],
+                    "total": total,
+                    "details": details,
+                }
+            if protocol == "di15":
+                is_occupied, source = _probe_di15_slave(connection_type, address, port, slave, timeout)
+            elif protocol == "acc_raw":
+                is_occupied, source = _probe_acc_slave(connection_type, address, port, slave, timeout)
+            else:
+                is_occupied, source = False, f"неизвестный протокол: {protocol}"
+
+            if is_occupied:
+                occupied.append(slave)
+            else:
+                free.append(slave)
+            details.append({"slave": slave, "occupied": is_occupied, "source": source})
+            if progress_callback:
+                pct = idx / total * 100
+                prefix = "DI15" if protocol == "di15" else ("ACC" if protocol == "acc_raw" else "SCAN")
+                progress_callback(f"Проверка {prefix} Slave {slave} ({idx}/{total})", pct)
 
     return {
         "success": True,
@@ -225,4 +332,6 @@ def scan_slave_availability(
         "free": free,
         "total": total,
         "connection": f"{connection_type.upper()}:{address}:{port}",
+        "details": details,
+        "protocol": protocol,
     }

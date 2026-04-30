@@ -317,7 +317,12 @@ class AsyncApp:
             def on_progress(msg, pct):
                 self.queue.put(("scan_progress", tab, msg, pct))
 
-            protocol = "di15" if tab == "di15" else "modbus"
+            if tab == "di15":
+                protocol = "di15"
+            elif tab == "modbus":
+                protocol = "acc_raw"
+            else:
+                protocol = "modbus"
             result = slave_scanner.scan_slave_availability(
                 connection_type=conn_type,
                 address=address,
@@ -1994,12 +1999,24 @@ class AsyncApp:
                         log_widget = self.result_modbus
                     occupied = result.get("occupied", []) if isinstance(result, dict) else []
                     free = result.get("free", []) if isinstance(result, dict) else []
+                    responses = result.get("responses", []) if isinstance(result, dict) else []
                     if result.get("success"):
                         self._append_text(
                             log_widget,
                             f"✅ Скан завершён | Занятые: {self._format_slave_ranges(occupied)} | "
                             f"Свободные: {self._format_slave_ranges(free)}"
                         )
+                        if responses:
+                            self._append_text(log_widget, "📡 Ответы по slave:")
+                            for item in responses:
+                                if not isinstance(item, dict):
+                                    continue
+                                self._append_text(
+                                    log_widget,
+                                    f"   • Slave {item.get('slave', '—')}: "
+                                    f"source={item.get('source', '—')}, "
+                                    f"latency={item.get('latency_ms', '—')} ms"
+                                )
                     else:
                         self._append_text(
                             log_widget,
