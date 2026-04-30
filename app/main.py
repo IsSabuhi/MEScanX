@@ -34,7 +34,7 @@ class AsyncApp:
 
         self.tab_names = {
             'tk': '📊 Проверка TK',
-            'inc': '📈 Проверка INC_ACC',
+            'inc': '📈 Проверка INC',
             'di15': '🧩 DI15'
         }
 
@@ -460,10 +460,10 @@ class AsyncApp:
 
     def _export_inc_excel(self):
         if not OPENPYXL_AVAILABLE:
-            self._export_tree_to_excel(self.tree_inc, "INC_ACC", self.result_inc)
+            self._export_tree_to_excel(self.tree_inc, "INC", self.result_inc)
             return
         if not self.last_inc_results:
-            self._export_tree_to_excel(self.tree_inc, "INC_ACC", self.result_inc)
+            self._export_tree_to_excel(self.tree_inc, "INC", self.result_inc)
             return
         try:
             workbook, _, _ = self._build_base_export_workbook(self.tree_inc, self.result_inc)
@@ -500,13 +500,13 @@ class AsyncApp:
                 ])
 
             self._autofit_sheet(details, max_width=80)
-            file_path = self._select_export_path("INC_ACC_Detailed")
+            file_path = self._select_export_path("INC_Detailed")
             if not file_path:
                 return
             workbook.save(file_path)
-            messagebox.showinfo("Экспорт", f"Подробный отчёт INC_ACC сохранён:\n{file_path}")
+            messagebox.showinfo("Экспорт", f"Подробный отчёт INC сохранён:\n{file_path}")
         except Exception as e:
-            messagebox.showerror("Ошибка экспорта", f"Не удалось сохранить подробный отчёт INC_ACC:\n{e}")
+            messagebox.showerror("Ошибка экспорта", f"Не удалось сохранить подробный отчёт INC:\n{e}")
 
     def _export_modbus_excel(self):
         if not OPENPYXL_AVAILABLE:
@@ -782,14 +782,14 @@ class AsyncApp:
             "     - чтение статуса и датчиков температуры;\n"
             "     - поддержка списка Slave ID (например: 1,2,5-10);\n"
             "     - сканирование занятых/свободных Slave.\n\n"
-            "  2) Проверка INC_ACC\n"
+            "  2) Проверка INC\n"
             "     - чтение X/Y из 4 регистров;\n"
             "     - поддержка нескольких Slave ID;\n"
             "     - сканирование занятых/свободных Slave.\n\n"
             "  3) Проверка DI15\n"
-            "     - каркас в стиле INC_ACC (мульти-Slave, таблица, прогресс, экспорт);\n"
-            "     - базовая Modbus-логика вынесена в app/checkers/di15_checker.py;\n"
-            "     - можно менять чтение регистров/декод в checker без изменения UI.\n\n"
+            "     - бинарный DI15-протокол (запросы code=1/code=2 для X/Y);\n"
+            "     - поддержка TCP и COM;\n"
+            "     - мульти-Slave, таблица, прогресс и экспорт.\n\n"
             "  4) ACC - TCP/COM\n"
             "     - raw-опрос по TCP или COM;\n"
             "     - диапазон ячеек 0-63;\n"
@@ -966,11 +966,11 @@ class AsyncApp:
         self._toggle_tk_fields()
         self._update_status_indicator('tk', 'idle')
 
-    # ==================== ВКЛАДКА INC_ACC ====================
+    # ==================== ВКЛАДКА INC ====================
     def setup_inc_tab(self):
         frame = ttk.Frame(self.notebook)
         self.frame_inc = frame
-        self.notebook.add(frame, text='📋 Проверка INC_ACC')
+        self.notebook.add(frame, text='📋 Проверка INC')
 
         # Выбор типа подключения
         conn_frame = ttk.LabelFrame(frame, text="Тип подключения")
@@ -1053,14 +1053,14 @@ class AsyncApp:
         control_frame = ttk.Frame(frame)
         control_frame.pack(fill='x', padx=10, pady=5)
         
-        self.btn_inc = ttk.Button(control_frame, text="🔍 Запустить проверку INC_ACC", 
+        self.btn_inc = ttk.Button(control_frame, text="🔍 Запустить опрос", 
                                  command=self.start_inc_check)
         self.btn_inc.pack(side='left', padx=5)
 
         self.btn_inc_copy = ttk.Button(
             control_frame,
             text="📋 Копировать отчёт",
-            command=lambda: self._copy_text_report(self.result_inc, "INC_ACC")
+            command=lambda: self._copy_text_report(self.result_inc, "INC")
         )
         self.btn_inc_copy.pack(side='left', padx=5)
         self.btn_inc_export = ttk.Button(
@@ -1132,7 +1132,7 @@ class AsyncApp:
             self.entry_tk_port.insert(0, "115200")
 
     def _toggle_inc_fields(self):
-        """Переключает подписи полей INC_ACC для TCP/COM."""
+        """Переключает подписи полей INC для TCP/COM."""
         conn = self.inc_conn_type.get()
         if conn == "tcp":
             self.lbl_inc_addr.config(text="IP адрес:")
@@ -1223,7 +1223,7 @@ class AsyncApp:
 
         control_frame = ttk.Frame(frame)
         control_frame.pack(fill='x', padx=10, pady=5)
-        self.btn_di15_start = ttk.Button(control_frame, text="🔍 Запустить DI15", command=self.start_di15_check)
+        self.btn_di15_start = ttk.Button(control_frame, text="🔍 Запустить опрос", command=self.start_di15_check)
         self.btn_di15_start.pack(side='left', padx=5)
         self.btn_di15_copy = ttk.Button(
             control_frame,
@@ -1587,7 +1587,7 @@ class AsyncApp:
         ).start()
 
     def stop_di15_check(self):
-        if messagebox.askyesno("Подтверждение", "Остановить DI15-проверку?"):
+        if messagebox.askyesno("Подтверждение", "Остановить опрос?"):
             self.cancel_di15_event.set()
             self._append_text(self.result_di15, "⚠️ Отправка сигнала остановки DI15...")
 
@@ -1649,7 +1649,7 @@ class AsyncApp:
             if hasattr(self, 'lbl_progress_inc'):
                 self.lbl_progress_inc.config(text=tooltip)
             if hasattr(self, 'frame_inc'):
-                self.notebook.tab(self.frame_inc, text=f"{'🔄' if status=='running' else '📋'} INC_ACC")
+                self.notebook.tab(self.frame_inc, text=f"{'🔄' if status=='running' else '📋'} INC")
                 
         elif tab == 'modbus':  
             self.status_modbus = status
@@ -1753,7 +1753,7 @@ class AsyncApp:
         finally:
             self.queue.put(('tk_done', None))
 
-    # ==================== INC_ACC: Запуск ====================
+    # ==================== INC: Запуск ====================
     def start_inc_check(self):
         conn_type = self.inc_conn_type.get()
         address = self.entry_inc_addr.get().strip()
@@ -1863,7 +1863,7 @@ class AsyncApp:
                         self._update_status_indicator('tk', 'success')
                     self.btn_tk.config(state='normal')
                 
-                # === INC_ACC события ===
+                # === INC события ===
                 elif etype == 'inc_result':
                     self.result_inc.config(state='normal')
                     self.result_inc.insert(tk.END, event[1] + "\n")

@@ -4,6 +4,12 @@ import socket
 import threading
 import time
 from typing import Callable, Optional
+try:
+    import serial
+    SERIAL_AVAILABLE = True
+except ImportError:
+    serial = None
+    SERIAL_AVAILABLE = False
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -36,6 +42,12 @@ def _try_connect(host: str, port: int, timeout: float) -> bool:
                 pass
 
 
+def _normalize_serial_port(port_name: str) -> str:
+    if port_name.upper().startswith("COM") and not port_name.startswith("\\\\.\\"):
+        return f"\\\\.\\{port_name}"
+    return port_name
+
+
 def _build_request(slave: int, code_message: int) -> bytes:
     summ = (slave + code_message + PACKET_LEN) & 0xFF
     message = (
@@ -53,19 +65,26 @@ def _decode_angle_from_part(part: bytes) -> Optional[float]:
         return None
     hex_payload = part.hex()
     base_value = hex_payload[10:12] + "." + hex_payload[12:16]
-    value = float(base_value)
+    try:
+        value = float(base_value)
+    except ValueError:
+        return None
     if part[4] == 16:
         value *= -1
     return value
 
 
-def _query_value(client_socket: socket.socket, request_bytes: bytes) -> bytes:
+def _query_value(connection, is_tcp: bool, request_bytes: bytes) -> bytes:
     part = b""
     for _ in range(RETRY_COUNT):
         try:
-            client_socket.sendall(request_bytes)
+            if is_tcp:
+                connection.sendall(request_bytes)
+            else:
+                connection.reset_input_buffer()
+                connection.write(request_bytes)
             time.sleep(1)
-            part = client_socket.recv(9)
+            part = connection.recv(9) if is_tcp else connection.read(9)
             if part:
                 return part
         except Exception:
@@ -102,32 +121,45 @@ def read_di15_device_manual(
     cancel_event: Optional[threading.Event] = None,
     connection_type: str = "tcp",
 ) -> dict:
-    if connection_type != "tcp":
-        return {
-            "error": "DI15 протокол поддерживает только TCP/IP в текущей реализации.",
-            "success": False,
-            "device": device_name or f"DI15@TCP:{address}:{port}(S{slave})",
-        }
     if device_name is None:
         device_name = f"DI15@{connection_type.upper()}:{address}:{port}(S{slave})"
     try:
         if cancel_event and cancel_event.is_set():
             return {"error": "Операция отменена", "success": False, "device": device_name}
-        if not _try_connect(address, port, SOCKET_TIMEOUT):
-            return {
-                "error": f"Connection failed: {connection_type.upper()}:{address}:{port}",
-                "success": False,
-                "device": device_name,
-            }
 
-        client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        client_socket.settimeout(SOCKET_TIMEOUT)
-        client_socket.connect((address, port))
+        connection = None
+        is_tcp = connection_type.lower() == "tcp"
+        if is_tcp:
+            if not _try_connect(address, port, SOCKET_TIMEOUT):
+                return {
+                    "error": f"Connection failed: {connection_type.upper()}:{address}:{port}",
+                    "success": False,
+                    "device": device_name,
+                }
+            connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            connection.settimeout(SOCKET_TIMEOUT)
+            connection.connect((address, port))
+        else:
+            if not SERIAL_AVAILABLE:
+                return {
+                    "error": "pyserial не установлен для COM опроса DI15.",
+                    "success": False,
+                    "device": device_name,
+                }
+            serial_port = _normalize_serial_port(address)
+            connection = serial.Serial(
+                port=serial_port,
+                baudrate=port,
+                timeout=SOCKET_TIMEOUT,
+                parity=serial.PARITY_NONE,
+                stopbits=serial.STOPBITS_ONE,
+                bytesize=serial.EIGHTBITS,
+            )
         try:
             if cancel_event and cancel_event.is_set():
                 return {"error": "Операция отменена", "success": False, "device": device_name}
 
-            part_x = _query_value(client_socket, _build_request(slave, code_message=1))
+            part_x = _query_value(connection, is_tcp, _build_request(slave, code_message=1))
             if not part_x or len(part_x) < 9 or part_x[3] != 129 or part_x[2] != slave:
                 return {"error": "Некорректный ответ по X", "success": False, "device": device_name}
 
@@ -140,7 +172,7 @@ def read_di15_device_manual(
                 return {"error": "Операция отменена", "success": False, "device": device_name}
 
             time.sleep(2)
-            part_y = _query_value(client_socket, _build_request(slave, code_message=2))
+            part_y = _query_value(connection, is_tcp, _build_request(slave, code_message=2))
             if not part_y or len(part_y) < 9 or part_y[3] != 130 or part_y[2] != slave:
                 return {"error": "Некорректный ответ по Y", "success": False, "device": device_name}
 
@@ -164,7 +196,7 @@ def read_di15_device_manual(
             }
         finally:
             try:
-                client_socket.close()
+                connection.close()
             except Exception:
                 pass
     except Exception as e:
