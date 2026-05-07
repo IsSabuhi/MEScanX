@@ -62,6 +62,7 @@ class AsyncApp:
             "error": "#F44336",
             "idle": "#9E9E9E"
         }
+        self.common_baudrates = ("9600", "19200", "38400", "57600", "115200", "230400")
 
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill='both', expand=True, padx=10, pady=(8, 10))
@@ -1027,7 +1028,7 @@ class AsyncApp:
 
         self.lbl_inc_port = ttk.Label(addr_frame, text="Port:", width=12)
         self.lbl_inc_port.pack(side='left', padx=(15, 0))
-        self.entry_inc_port = ttk.Entry(addr_frame, width=10)
+        self.entry_inc_port = ttk.Combobox(addr_frame, width=10, state="normal")
         self.entry_inc_port.pack(side='left', padx=5)
         self.entry_inc_port.insert(0, "8081")
         self._inc_conn_defaults = {
@@ -1057,6 +1058,11 @@ class AsyncApp:
         self.entry_inc_name = ttk.Entry(name_frame, width=20)
         self.entry_inc_name.pack(side='left', padx=5)
         self.entry_inc_name.insert(0, "INC_Line")
+        ttk.Label(
+            name_frame,
+            text="COM скорость: можно выбрать из списка или ввести вручную",
+            foreground="#666"
+        ).pack(side='left', padx=(8, 0))
 
         # Сканирование slave
         scan_frame = ttk.Frame(params_frame)
@@ -1171,9 +1177,11 @@ class AsyncApp:
         if conn == "tcp":
             self.lbl_inc_addr.config(text="IP адрес:")
             self.lbl_inc_port.config(text="Port:")
+            self.entry_inc_port.configure(values=())
         else:
             self.lbl_inc_addr.config(text="COM-порт:")
             self.lbl_inc_port.config(text="Скорость:")
+            self.entry_inc_port.configure(values=self.common_baudrates)
 
         current = self._inc_conn_values.get(conn, {})
         defaults = self._inc_conn_defaults.get(conn, {})
@@ -1375,7 +1383,7 @@ class AsyncApp:
         
         self.lbl_modbus_port = ttk.Label(addr_frame, text="Port:", width=12)
         self.lbl_modbus_port.pack(side='left', padx=(15, 0))
-        self.entry_modbus_port = ttk.Entry(addr_frame, width=10)
+        self.entry_modbus_port = ttk.Combobox(addr_frame, width=10, state="normal")
         self.entry_modbus_port.pack(side='left', padx=5)
         self.entry_modbus_port.insert(0, "502")
         self._modbus_conn_defaults = {
@@ -1411,6 +1419,11 @@ class AsyncApp:
         self.entry_modbus_name = ttk.Entry(name_frame, width=20)
         self.entry_modbus_name.pack(side='left', padx=5)
         self.entry_modbus_name.insert(0, "Modbus_Device_01")
+        ttk.Label(
+            name_frame,
+            text="COM скорость: можно выбрать из списка или ввести вручную",
+            foreground="#666"
+        ).pack(side='left', padx=(8, 0))
 
         # Сканирование slave
         scan_frame = ttk.Frame(params_frame)
@@ -1509,9 +1522,11 @@ class AsyncApp:
         if conn == "tcp":
             self.lbl_modbus_addr.config(text="IP адрес:")
             self.lbl_modbus_port.config(text="Port:")
+            self.entry_modbus_port.configure(values=())
         else:
             self.lbl_modbus_addr.config(text="COM-порт:")
             self.lbl_modbus_port.config(text="Скорость:")
+            self.entry_modbus_port.configure(values=self.common_baudrates)
 
         current = self._modbus_conn_values.get(conn, {})
         defaults = self._modbus_conn_defaults.get(conn, {})
