@@ -1030,6 +1030,14 @@ class AsyncApp:
         self.entry_inc_port = ttk.Entry(addr_frame, width=10)
         self.entry_inc_port.pack(side='left', padx=5)
         self.entry_inc_port.insert(0, "8081")
+        self._inc_conn_defaults = {
+            "tcp": {"addr": "127.0.0.1", "port": "8081"},
+            "com": {"addr": "COM3", "port": "115200"},
+        }
+        self._inc_conn_values = {
+            mode: values.copy() for mode, values in self._inc_conn_defaults.items()
+        }
+        self._inc_mode_applied = None
 
         # Slave ID с поддержкой диапазонов
         slave_frame = ttk.Frame(params_frame)
@@ -1155,20 +1163,28 @@ class AsyncApp:
     def _toggle_inc_fields(self):
         """Переключает подписи полей INC для TCP/COM."""
         conn = self.inc_conn_type.get()
+        prev_mode = getattr(self, "_inc_mode_applied", None)
+        if prev_mode in getattr(self, "_inc_conn_values", {}):
+            self._inc_conn_values[prev_mode]["addr"] = self.entry_inc_addr.get().strip()
+            self._inc_conn_values[prev_mode]["port"] = self.entry_inc_port.get().strip()
+
         if conn == "tcp":
             self.lbl_inc_addr.config(text="IP адрес:")
             self.lbl_inc_port.config(text="Port:")
-            self.entry_inc_addr.delete(0, tk.END)
-            self.entry_inc_addr.insert(0, "127.0.0.1")
-            self.entry_inc_port.delete(0, tk.END)
-            self.entry_inc_port.insert(0, "8081")
         else:
             self.lbl_inc_addr.config(text="COM-порт:")
             self.lbl_inc_port.config(text="Скорость:")
-            self.entry_inc_addr.delete(0, tk.END)
-            self.entry_inc_addr.insert(0, "COM3")
-            self.entry_inc_port.delete(0, tk.END)
-            self.entry_inc_port.insert(0, "115200")
+
+        current = self._inc_conn_values.get(conn, {})
+        defaults = self._inc_conn_defaults.get(conn, {})
+        addr_value = current.get("addr") or defaults.get("addr", "")
+        port_value = current.get("port") or defaults.get("port", "")
+
+        self.entry_inc_addr.delete(0, tk.END)
+        self.entry_inc_addr.insert(0, addr_value)
+        self.entry_inc_port.delete(0, tk.END)
+        self.entry_inc_port.insert(0, port_value)
+        self._inc_mode_applied = conn
 
     # ==================== ВКЛАДКА DI15 ====================
     def setup_di15_tab(self):
@@ -1362,6 +1378,14 @@ class AsyncApp:
         self.entry_modbus_port = ttk.Entry(addr_frame, width=10)
         self.entry_modbus_port.pack(side='left', padx=5)
         self.entry_modbus_port.insert(0, "502")
+        self._modbus_conn_defaults = {
+            "tcp": {"addr": "127.0.0.1", "port": "502"},
+            "com": {"addr": "COM3", "port": "115200"},
+        }
+        self._modbus_conn_values = {
+            mode: values.copy() for mode, values in self._modbus_conn_defaults.items()
+        }
+        self._modbus_mode_applied = None
         
         # Slave и диапазон ячеек
         slave_frame = ttk.Frame(params_frame)
@@ -1477,26 +1501,37 @@ class AsyncApp:
     def _toggle_modbus_fields(self):
         """Переключает подписи полей в зависимости от типа подключения."""
         conn = self.conn_type.get()
+        prev_mode = getattr(self, "_modbus_mode_applied", None)
+        if prev_mode in getattr(self, "_modbus_conn_values", {}):
+            self._modbus_conn_values[prev_mode]["addr"] = self.entry_modbus_addr.get().strip()
+            self._modbus_conn_values[prev_mode]["port"] = self.entry_modbus_port.get().strip()
+
         if conn == "tcp":
             self.lbl_modbus_addr.config(text="IP адрес:")
             self.lbl_modbus_port.config(text="Port:")
-            self.entry_modbus_addr.delete(0, tk.END)
-            self.entry_modbus_addr.insert(0, "127.0.0.1")
-            self.entry_modbus_port.delete(0, tk.END)
-            self.entry_modbus_port.insert(0, "502")
         else:
             self.lbl_modbus_addr.config(text="COM-порт:")
             self.lbl_modbus_port.config(text="Скорость:")
-            self.entry_modbus_addr.delete(0, tk.END)
-            self.entry_modbus_addr.insert(0, "COM3")
-            self.entry_modbus_port.delete(0, tk.END)
-            self.entry_modbus_port.insert(0, "115200")
+
+        current = self._modbus_conn_values.get(conn, {})
+        defaults = self._modbus_conn_defaults.get(conn, {})
+        addr_value = current.get("addr") or defaults.get("addr", "")
+        port_value = current.get("port") or defaults.get("port", "")
+
+        self.entry_modbus_addr.delete(0, tk.END)
+        self.entry_modbus_addr.insert(0, addr_value)
+        self.entry_modbus_port.delete(0, tk.END)
+        self.entry_modbus_port.insert(0, port_value)
+        self._modbus_mode_applied = conn
 
     def start_modbus_check(self):
         """Запуск проверки Modbus устройства."""
         conn_type = self.conn_type.get()
         address = self.entry_modbus_addr.get().strip()
         port_str = self.entry_modbus_port.get().strip()
+        if conn_type in getattr(self, "_modbus_conn_values", {}):
+            self._modbus_conn_values[conn_type]["addr"] = address
+            self._modbus_conn_values[conn_type]["port"] = port_str
         slave_str = self.entry_modbus_slave.get().strip()
         cells_str = self.entry_modbus_cells.get().strip()
         device_name = self.entry_modbus_name.get().strip() or None
@@ -1806,6 +1841,9 @@ class AsyncApp:
         conn_type = self.inc_conn_type.get()
         address = self.entry_inc_addr.get().strip()
         port_str = self.entry_inc_port.get().strip()
+        if conn_type in getattr(self, "_inc_conn_values", {}):
+            self._inc_conn_values[conn_type]["addr"] = address
+            self._inc_conn_values[conn_type]["port"] = port_str
         slaves_input = self.entry_inc_slave.get().strip()
         slave_ids, invalid_tokens = self._parse_slave_input(slaves_input)
         # angle_str = self.entry_inc_angle.get().strip()
