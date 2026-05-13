@@ -2234,6 +2234,16 @@ class AsyncApp:
                             self.progress_inc["value"] = pct
                         if hasattr(self, "lbl_progress_inc"):
                             self.lbl_progress_inc.config(text=f"{msg} ({int(pct)}%)")
+                    elif tab == "di15":
+                        if hasattr(self, "progress_di15"):
+                            self.progress_di15["value"] = pct
+                        if hasattr(self, "lbl_progress_di15"):
+                            self.lbl_progress_di15.config(text=f"{msg} ({int(pct)}%)")
+                    elif tab == "modbus":
+                        if hasattr(self, "progress_modbus"):
+                            self.progress_modbus["value"] = pct
+                        if hasattr(self, "lbl_progress_modbus"):
+                            self.lbl_progress_modbus.config(text=f"{msg} ({int(pct)}%)")
                 elif etype == "scan_result":
                     _, tab, result = event
                     if tab == "tk":
@@ -2246,23 +2256,28 @@ class AsyncApp:
                         log_widget = self.result_modbus
                     occupied = result.get("occupied", []) if isinstance(result, dict) else []
                     free = result.get("free", []) if isinstance(result, dict) else []
-                    responses = result.get("responses", []) if isinstance(result, dict) else []
+                    details = []
+                    if isinstance(result, dict):
+                        details = result.get("details", [])
+                        if not details:
+                            details = result.get("responses", [])
                     if result.get("success"):
                         self._append_text(
                             log_widget,
                             f"✅ Скан завершён | Занятые: {self._format_slave_ranges(occupied)} | "
                             f"Свободные: {self._format_slave_ranges(free)}"
                         )
-                        if responses:
-                            self._append_text(log_widget, "📡 Ответы по slave:")
-                            for item in responses:
+                        if details:
+                            self._append_text(log_widget, "📡 Детали по slave:")
+                            for item in details:
                                 if not isinstance(item, dict):
                                     continue
+                                is_occupied = bool(item.get("occupied"))
+                                status_text = "занят" if is_occupied else "свободен"
                                 self._append_text(
                                     log_widget,
                                     f"   • Slave {item.get('slave', '—')}: "
-                                    f"source={item.get('source', '—')}, "
-                                    f"latency={item.get('latency_ms', '—')} ms"
+                                    f"{status_text}; source={item.get('source', '—')}"
                                 )
                     else:
                         self._append_text(
