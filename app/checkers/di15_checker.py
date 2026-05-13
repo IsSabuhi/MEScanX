@@ -48,6 +48,44 @@ def _normalize_serial_port(port_name: str) -> str:
     return port_name
 
 
+def _normalize_serial_settings(serial_settings: Optional[dict]):
+    settings = serial_settings or {}
+    parity = str(settings.get("parity", "N")).strip().upper() or "N"
+    stopbits = settings.get("stopbits", 1)
+    bytesize = settings.get("bytesize", 8)
+    try:
+        stopbits = float(stopbits)
+    except (TypeError, ValueError):
+        stopbits = 1
+    try:
+        bytesize = int(bytesize)
+    except (TypeError, ValueError):
+        bytesize = 8
+    parity_map = {
+        "N": serial.PARITY_NONE if SERIAL_AVAILABLE else "N",
+        "E": serial.PARITY_EVEN if SERIAL_AVAILABLE else "E",
+        "O": serial.PARITY_ODD if SERIAL_AVAILABLE else "O",
+        "M": serial.PARITY_MARK if SERIAL_AVAILABLE else "M",
+        "S": serial.PARITY_SPACE if SERIAL_AVAILABLE else "S",
+    }
+    stopbits_map = {
+        1.0: serial.STOPBITS_ONE if SERIAL_AVAILABLE else 1,
+        1.5: serial.STOPBITS_ONE_POINT_FIVE if SERIAL_AVAILABLE else 1.5,
+        2.0: serial.STOPBITS_TWO if SERIAL_AVAILABLE else 2,
+    }
+    bytesize_map = {
+        5: serial.FIVEBITS if SERIAL_AVAILABLE else 5,
+        6: serial.SIXBITS if SERIAL_AVAILABLE else 6,
+        7: serial.SEVENBITS if SERIAL_AVAILABLE else 7,
+        8: serial.EIGHTBITS if SERIAL_AVAILABLE else 8,
+    }
+    return (
+        parity_map.get(parity, parity_map["N"]),
+        stopbits_map.get(stopbits, stopbits_map[1.0]),
+        bytesize_map.get(bytesize, bytesize_map[8]),
+    )
+
+
 def _build_request(slave: int, code_message: int) -> bytes:
     summ = (slave + code_message + PACKET_LEN) & 0xFF
     message = (
@@ -120,6 +158,7 @@ def read_di15_device_manual(
     device_name: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
     connection_type: str = "tcp",
+    serial_settings: Optional[dict] = None,
 ) -> dict:
     if device_name is None:
         device_name = f"DI15@{connection_type.upper()}:{address}:{port}(S{slave})"
@@ -147,13 +186,14 @@ def read_di15_device_manual(
                     "device": device_name,
                 }
             serial_port = _normalize_serial_port(address)
+            parity, stopbits, bytesize = _normalize_serial_settings(serial_settings)
             connection = serial.Serial(
                 port=serial_port,
                 baudrate=port,
                 timeout=SOCKET_TIMEOUT,
-                parity=serial.PARITY_NONE,
-                stopbits=serial.STOPBITS_ONE,
-                bytesize=serial.EIGHTBITS,
+                parity=parity,
+                stopbits=stopbits,
+                bytesize=bytesize,
             )
         try:
             if cancel_event and cancel_event.is_set():
@@ -205,14 +245,17 @@ def read_di15_device_manual(
 
 
 def check_di15_manual(
-    ip: str,
-    port: int,
+    ip: str = None,
+    address: Optional[str] = None,
+    port: int = 502,
     slaves: str | list[int] = "1",
     device_name: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
     progress_callback: Optional[Callable[[str, float], None]] = None,
     connection_type: str = "tcp",
+    serial_settings: Optional[dict] = None,
 ) -> list[dict]:
+    ip = address or ip
     if isinstance(slaves, str):
         slave_list = parse_slave_list(slaves)
     else:
@@ -245,6 +288,7 @@ def check_di15_manual(
             device_name=slave_name,
             cancel_event=cancel_event,
             connection_type=connection_type,
+            serial_settings=serial_settings,
         )
         results.append(result)
         if progress_callback:

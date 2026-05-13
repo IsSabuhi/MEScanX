@@ -58,13 +58,33 @@ def parse_slave_list(slave_input: str) -> list[int]:
     return sorted(slaves) if slaves else [1]
 
 
-def _create_client(connection_type: str, address: str, port: int):
+def _normalize_serial_settings(serial_settings: dict | None):
+    settings = serial_settings or {}
+    parity = str(settings.get("parity", "N")).strip().upper() or "N"
+    stopbits = settings.get("stopbits", 1)
+    bytesize = settings.get("bytesize", 8)
+    try:
+        stopbits = float(stopbits)
+    except (TypeError, ValueError):
+        stopbits = 1
+    try:
+        bytesize = int(bytesize)
+    except (TypeError, ValueError):
+        bytesize = 8
+    return parity, stopbits, bytesize
+
+
+def _create_client(connection_type: str, address: str, port: int, serial_settings: dict | None = None):
     if connection_type == "com":
+        parity, stopbits, bytesize = _normalize_serial_settings(serial_settings)
         return ModbusSerialClient(
             port=address,
             baudrate=port,
             framer=ModbusRtuFramer,
-            timeout=3
+            timeout=3,
+            parity=parity,
+            stopbits=stopbits,
+            bytesize=bytesize,
         )
     return ModbusClient(
         host=address,
@@ -82,7 +102,8 @@ def read_inc_device_manual(
     angle: float = 0,
     device_name: str = None,
     cancel_event: threading.Event = None,
-    connection_type: str = "tcp"
+    connection_type: str = "tcp",
+    serial_settings: dict | None = None,
 ) -> dict:
     """Чтение данных с одного INC_ACC устройства по заданным параметрам."""
     if device_name is None:
@@ -92,7 +113,7 @@ def read_inc_device_manual(
         if cancel_event and cancel_event.is_set():
             return {"error": "Операция отменена", "success": False, "device": device_name}
         
-        client = _create_client(connection_type, address, port)
+        client = _create_client(connection_type, address, port, serial_settings=serial_settings)
         
         if not client.connect():
             return {
@@ -157,7 +178,8 @@ def check_inc_manual(
     device_name: str = None,
     cancel_event: threading.Event = None,
     progress_callback: callable = None,
-    connection_type: str = "tcp"
+    connection_type: str = "tcp",
+    serial_settings: dict | None = None,
 ) -> list[dict]:
     """
     Проверка INC_ACC устройств с ручными параметрами.
@@ -189,7 +211,8 @@ def check_inc_manual(
             angle=angle,
             device_name=slave_name,
             cancel_event=cancel_event,
-            connection_type=connection_type
+            connection_type=connection_type,
+            serial_settings=serial_settings,
         )
         results.append(result)
         

@@ -18,19 +18,43 @@ def _normalize_serial_port(port_name: str) -> str:
     return port_name
 
 
-def _build_client(connection_type: str, address: str, port: int, timeout: int = 2, retries: int = 1):
+def _normalize_serial_settings(serial_settings: dict | None):
+    settings = serial_settings or {}
+    parity = str(settings.get("parity", "N")).strip().upper() or "N"
+    stopbits = settings.get("stopbits", 1)
+    bytesize = settings.get("bytesize", 8)
+    try:
+        stopbits = float(stopbits)
+    except (TypeError, ValueError):
+        stopbits = 1
+    try:
+        bytesize = int(bytesize)
+    except (TypeError, ValueError):
+        bytesize = 8
+    return parity, stopbits, bytesize
+
+
+def _build_client(
+    connection_type: str,
+    address: str,
+    port: int,
+    timeout: int = 2,
+    retries: int = 1,
+    serial_settings: dict | None = None,
+):
     conn_type = (connection_type or "tcp").lower()
     if conn_type == "com":
         serial_port = _normalize_serial_port(address)
+        parity, stopbits, bytesize = _normalize_serial_settings(serial_settings)
         client = ModbusSerialClient(
             port=serial_port,
             framer=ModbusRtuFramer,
             baudrate=port,
             timeout=timeout,
             retries=retries,
-            parity="N",
-            stopbits=1,
-            bytesize=8,
+            parity=parity,
+            stopbits=stopbits,
+            bytesize=bytesize,
         )
         return client, f"COM:{address}:{port}"
 
@@ -73,7 +97,7 @@ def parse_slave_list(slave_input: str) -> list[int]:
 
 def read_tk_sensors(address: str, port: int, slave: int = 1, device_name: str = "TK_Device",
                     cancel_event: threading.Event = None, progress_callback: callable = None,
-                    connection_type: str = "tcp"):
+                    connection_type: str = "tcp", serial_settings: dict | None = None):
     """Чтение данных с термокосы TKL Modbus по заданным параметрам"""
     client = None
     try:
@@ -82,7 +106,8 @@ def read_tk_sensors(address: str, port: int, slave: int = 1, device_name: str = 
             address=address,
             port=port,
             timeout=2,
-            retries=1
+            retries=1,
+            serial_settings=serial_settings,
         )
         
         if cancel_event and cancel_event.is_set():
@@ -230,7 +255,7 @@ def read_sensor_data(client, slave, sensor_count, cancel_event=None, progress_ca
 def check_tk_manual(ip: str = None, port: int = 502, slaves: list[int] | str = 1,
                     device_name: str = None, cancel_event: threading.Event = None,
                     progress_callback: callable = None, connection_type: str = "tcp",
-                    address: str = None):
+                    address: str = None, serial_settings: dict | None = None):
     """
     Проверка TK-устройства(ий) по заданным параметрам.
     slaves: int, list[int] или строка "1,2,5-10"
@@ -274,7 +299,8 @@ def check_tk_manual(ip: str = None, port: int = 502, slaves: list[int] | str = 1
             device_name=slave_device_name,
             cancel_event=cancel_event,
             progress_callback=on_sensor_progress,
-            connection_type=connection_type
+            connection_type=connection_type,
+            serial_settings=serial_settings,
         )
         
         if result:

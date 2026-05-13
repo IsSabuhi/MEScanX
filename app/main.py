@@ -63,6 +63,9 @@ class AsyncApp:
             "idle": "#9E9E9E"
         }
         self.common_baudrates = ("9600", "19200", "38400", "57600", "115200", "230400")
+        self.serial_parity_options = ("N", "E", "O", "M", "S")
+        self.serial_stopbits_options = ("1", "1.5", "2")
+        self.serial_bytesize_options = ("5", "6", "7", "8")
 
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill='both', expand=True, padx=10, pady=(8, 10))
@@ -209,6 +212,37 @@ class AsyncApp:
                 foreground=self.colors["error"]
             )
 
+    def _parse_serial_settings(self, conn_type: str, parity_widget, stopbits_widget, bytesize_widget):
+        if (conn_type or "").lower() != "com":
+            return None
+
+        parity = (parity_widget.get().strip().upper() if parity_widget else "N") or "N"
+        if parity not in self.serial_parity_options:
+            raise ValueError(f"Parity должен быть одним из: {', '.join(self.serial_parity_options)}")
+
+        stopbits_raw = (stopbits_widget.get().strip() if stopbits_widget else "1") or "1"
+        try:
+            stopbits = float(stopbits_raw.replace(",", "."))
+        except ValueError:
+            raise ValueError("StopBits должен быть числом: 1, 1.5 или 2")
+        if stopbits not in (1.0, 1.5, 2.0):
+            raise ValueError("StopBits должен быть одним из: 1, 1.5, 2")
+
+        bytesize_raw = (bytesize_widget.get().strip() if bytesize_widget else "8") or "8"
+        try:
+            bytesize = int(bytesize_raw)
+        except ValueError:
+            raise ValueError("ByteSize должен быть целым числом: 5, 6, 7 или 8")
+        if bytesize not in (5, 6, 7, 8):
+            raise ValueError("ByteSize должен быть одним из: 5, 6, 7, 8")
+
+        return {"parity": parity, "stopbits": stopbits, "bytesize": bytesize}
+
+    def _set_serial_widgets_state(self, widgets: list, enabled: bool):
+        state = "normal" if enabled else "disabled"
+        for widget in widgets:
+            widget.configure(state=state)
+
     def _copy_text_report(self, text_widget, report_name: str):
         content = text_widget.get("1.0", tk.END).strip()
         if not content:
@@ -248,6 +282,7 @@ class AsyncApp:
         return ",".join(ranges)
 
     def _start_slave_scan(self, tab: str):
+        serial_widgets = None
         if tab == "tk":
             conn_type = self.tk_conn_type.get()
             address = self.entry_tk_addr.get().strip()
@@ -256,6 +291,7 @@ class AsyncApp:
             button = self.btn_tk_scan
             log_widget = self.result_tk
             progress_label = self.lbl_progress_tk
+            serial_widgets = (self.entry_tk_parity, self.entry_tk_stopbits, self.entry_tk_bytesize)
         elif tab == "inc":
             conn_type = self.inc_conn_type.get()
             address = self.entry_inc_addr.get().strip()
@@ -264,6 +300,7 @@ class AsyncApp:
             button = self.btn_inc_scan
             log_widget = self.result_inc
             progress_label = self.lbl_progress_inc
+            serial_widgets = (self.entry_inc_parity, self.entry_inc_stopbits, self.entry_inc_bytesize)
         elif tab == "di15":
             conn_type = self.di15_conn_type.get()
             address = self.entry_di15_addr.get().strip()
@@ -272,6 +309,7 @@ class AsyncApp:
             button = self.btn_di15_scan
             log_widget = self.result_di15
             progress_label = self.lbl_progress_di15
+            serial_widgets = (self.entry_di15_parity, self.entry_di15_stopbits, self.entry_di15_bytesize)
         else:
             conn_type = self.conn_type.get()
             address = self.entry_modbus_addr.get().strip()
@@ -280,6 +318,7 @@ class AsyncApp:
             button = self.btn_modbus_scan
             log_widget = self.result_modbus
             progress_label = self.lbl_progress_modbus
+            serial_widgets = (self.entry_modbus_parity, self.entry_modbus_stopbits, self.entry_modbus_bytesize)
 
         if not address:
             messagebox.showwarning("Внимание", "Введите адрес устройства для сканирования.")
@@ -289,6 +328,12 @@ class AsyncApp:
             port = int(port_str)
         except ValueError:
             messagebox.showerror("Ошибка", "Port/Скорость должны быть числом.")
+            return
+
+        try:
+            serial_settings = self._parse_serial_settings(conn_type, *serial_widgets)
+        except ValueError as exc:
+            messagebox.showerror("Ошибка COM параметров", str(exc))
             return
 
         scan_ids, invalid = self._parse_slave_input(range_text or "1-247")
@@ -308,12 +353,12 @@ class AsyncApp:
 
         threading.Thread(
             target=self._run_slave_scan,
-            args=(tab, conn_type, address, port, scan_ids),
+            args=(tab, conn_type, address, port, scan_ids, serial_settings),
             daemon=True,
             name=f"{tab.upper()}_SCAN_Thread"
         ).start()
 
-    def _run_slave_scan(self, tab: str, conn_type: str, address: str, port: int, scan_ids: list[int]):
+    def _run_slave_scan(self, tab: str, conn_type: str, address: str, port: int, scan_ids: list[int], serial_settings=None):
         try:
             def on_progress(msg, pct):
                 self.queue.put(("scan_progress", tab, msg, pct))
@@ -330,6 +375,7 @@ class AsyncApp:
                 port=port,
                 slave_ids=scan_ids,
                 protocol=protocol,
+                serial_settings=serial_settings,
                 progress_callback=on_progress,
             )
             self.queue.put(("scan_result", tab, result))
@@ -884,6 +930,21 @@ class AsyncApp:
         self.entry_tk_port.pack(side='left', padx=5)
         self.entry_tk_port.insert(0, "502")
 
+        tk_serial_frame = ttk.Frame(params_frame)
+        tk_serial_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(tk_serial_frame, text="Parity:", width=12).pack(side='left')
+        self.entry_tk_parity = ttk.Combobox(tk_serial_frame, width=6, state="normal", values=self.serial_parity_options)
+        self.entry_tk_parity.pack(side='left', padx=5)
+        self.entry_tk_parity.set("N")
+        ttk.Label(tk_serial_frame, text="StopBits:", width=10).pack(side='left', padx=(10, 0))
+        self.entry_tk_stopbits = ttk.Combobox(tk_serial_frame, width=6, state="normal", values=self.serial_stopbits_options)
+        self.entry_tk_stopbits.pack(side='left', padx=5)
+        self.entry_tk_stopbits.set("1")
+        ttk.Label(tk_serial_frame, text="ByteSize:", width=9).pack(side='left', padx=(10, 0))
+        self.entry_tk_bytesize = ttk.Combobox(tk_serial_frame, width=6, state="normal", values=self.serial_bytesize_options)
+        self.entry_tk_bytesize.pack(side='left', padx=5)
+        self.entry_tk_bytesize.set("8")
+
         # Slave ID 
         slave_frame = ttk.Frame(params_frame)
         slave_frame.pack(fill='x', padx=5, pady=2)
@@ -1040,6 +1101,21 @@ class AsyncApp:
         }
         self._inc_mode_applied = None
 
+        inc_serial_frame = ttk.Frame(params_frame)
+        inc_serial_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(inc_serial_frame, text="Parity:", width=12).pack(side='left')
+        self.entry_inc_parity = ttk.Combobox(inc_serial_frame, width=6, state="normal", values=self.serial_parity_options)
+        self.entry_inc_parity.pack(side='left', padx=5)
+        self.entry_inc_parity.set("N")
+        ttk.Label(inc_serial_frame, text="StopBits:", width=10).pack(side='left', padx=(10, 0))
+        self.entry_inc_stopbits = ttk.Combobox(inc_serial_frame, width=6, state="normal", values=self.serial_stopbits_options)
+        self.entry_inc_stopbits.pack(side='left', padx=5)
+        self.entry_inc_stopbits.set("1")
+        ttk.Label(inc_serial_frame, text="ByteSize:", width=9).pack(side='left', padx=(10, 0))
+        self.entry_inc_bytesize = ttk.Combobox(inc_serial_frame, width=6, state="normal", values=self.serial_bytesize_options)
+        self.entry_inc_bytesize.pack(side='left', padx=5)
+        self.entry_inc_bytesize.set("8")
+
         # Slave ID с поддержкой диапазонов
         slave_frame = ttk.Frame(params_frame)
         slave_frame.pack(fill='x', padx=5, pady=2)
@@ -1165,6 +1241,10 @@ class AsyncApp:
             self.entry_tk_addr.insert(0, "COM3")
             self.entry_tk_port.delete(0, tk.END)
             self.entry_tk_port.insert(0, "115200")
+        self._set_serial_widgets_state(
+            [self.entry_tk_parity, self.entry_tk_stopbits, self.entry_tk_bytesize],
+            enabled=(conn == "com")
+        )
 
     def _toggle_inc_fields(self):
         """Переключает подписи полей INC для TCP/COM."""
@@ -1182,6 +1262,10 @@ class AsyncApp:
             self.lbl_inc_addr.config(text="COM-порт:")
             self.lbl_inc_port.config(text="Скорость:")
             self.entry_inc_port.configure(values=self.common_baudrates)
+        self._set_serial_widgets_state(
+            [self.entry_inc_parity, self.entry_inc_stopbits, self.entry_inc_bytesize],
+            enabled=(conn == "com")
+        )
 
         current = self._inc_conn_values.get(conn, {})
         defaults = self._inc_conn_defaults.get(conn, {})
@@ -1234,6 +1318,21 @@ class AsyncApp:
         self.entry_di15_port = ttk.Entry(addr_frame, width=10)
         self.entry_di15_port.pack(side='left', padx=5)
         self.entry_di15_port.insert(0, "502")
+
+        di15_serial_frame = ttk.Frame(params_frame)
+        di15_serial_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(di15_serial_frame, text="Parity:", width=12).pack(side='left')
+        self.entry_di15_parity = ttk.Combobox(di15_serial_frame, width=6, state="normal", values=self.serial_parity_options)
+        self.entry_di15_parity.pack(side='left', padx=5)
+        self.entry_di15_parity.set("N")
+        ttk.Label(di15_serial_frame, text="StopBits:", width=10).pack(side='left', padx=(10, 0))
+        self.entry_di15_stopbits = ttk.Combobox(di15_serial_frame, width=6, state="normal", values=self.serial_stopbits_options)
+        self.entry_di15_stopbits.pack(side='left', padx=5)
+        self.entry_di15_stopbits.set("1")
+        ttk.Label(di15_serial_frame, text="ByteSize:", width=9).pack(side='left', padx=(10, 0))
+        self.entry_di15_bytesize = ttk.Combobox(di15_serial_frame, width=6, state="normal", values=self.serial_bytesize_options)
+        self.entry_di15_bytesize.pack(side='left', padx=5)
+        self.entry_di15_bytesize.set("8")
 
         slave_frame = ttk.Frame(params_frame)
         slave_frame.pack(fill='x', padx=5, pady=2)
@@ -1349,6 +1448,10 @@ class AsyncApp:
             self.entry_di15_addr.insert(0, "COM3")
             self.entry_di15_port.delete(0, tk.END)
             self.entry_di15_port.insert(0, "115200")
+        self._set_serial_widgets_state(
+            [self.entry_di15_parity, self.entry_di15_stopbits, self.entry_di15_bytesize],
+            enabled=(conn == "com")
+        )
 
     # ==================== ВКЛАДКА MODBUS RAW ====================
     def setup_modbus_tab(self):
@@ -1394,6 +1497,21 @@ class AsyncApp:
             mode: values.copy() for mode, values in self._modbus_conn_defaults.items()
         }
         self._modbus_mode_applied = None
+
+        modbus_serial_frame = ttk.Frame(params_frame)
+        modbus_serial_frame.pack(fill='x', padx=5, pady=2)
+        ttk.Label(modbus_serial_frame, text="Parity:", width=12).pack(side='left')
+        self.entry_modbus_parity = ttk.Combobox(modbus_serial_frame, width=6, state="normal", values=self.serial_parity_options)
+        self.entry_modbus_parity.pack(side='left', padx=5)
+        self.entry_modbus_parity.set("N")
+        ttk.Label(modbus_serial_frame, text="StopBits:", width=10).pack(side='left', padx=(10, 0))
+        self.entry_modbus_stopbits = ttk.Combobox(modbus_serial_frame, width=6, state="normal", values=self.serial_stopbits_options)
+        self.entry_modbus_stopbits.pack(side='left', padx=5)
+        self.entry_modbus_stopbits.set("1")
+        ttk.Label(modbus_serial_frame, text="ByteSize:", width=9).pack(side='left', padx=(10, 0))
+        self.entry_modbus_bytesize = ttk.Combobox(modbus_serial_frame, width=6, state="normal", values=self.serial_bytesize_options)
+        self.entry_modbus_bytesize.pack(side='left', padx=5)
+        self.entry_modbus_bytesize.set("8")
         
         # Slave и диапазон ячеек
         slave_frame = ttk.Frame(params_frame)
@@ -1527,6 +1645,10 @@ class AsyncApp:
             self.lbl_modbus_addr.config(text="COM-порт:")
             self.lbl_modbus_port.config(text="Скорость:")
             self.entry_modbus_port.configure(values=self.common_baudrates)
+        self._set_serial_widgets_state(
+            [self.entry_modbus_parity, self.entry_modbus_stopbits, self.entry_modbus_bytesize],
+            enabled=(conn == "com")
+        )
 
         current = self._modbus_conn_values.get(conn, {})
         defaults = self._modbus_conn_defaults.get(conn, {})
@@ -1561,6 +1683,16 @@ class AsyncApp:
         except ValueError:
             messagebox.showerror("Ошибка", "Port и Slave ID должны быть числами!")
             return
+        try:
+            serial_settings = self._parse_serial_settings(
+                conn_type,
+                self.entry_modbus_parity,
+                self.entry_modbus_stopbits,
+                self.entry_modbus_bytesize,
+            )
+        except ValueError as exc:
+            messagebox.showerror("Ошибка COM параметров", str(exc))
+            return
         
         # Парсинг диапазона ячеек
         try:
@@ -1594,7 +1726,7 @@ class AsyncApp:
         
         threading.Thread(
             target=self._run_modbus_check,
-            args=(conn_type, address, port, slave, start_cell, end_cell, device_name),
+            args=(conn_type, address, port, slave, start_cell, end_cell, device_name, serial_settings),
             daemon=True, name="Modbus_Thread"
         ).start()
 
@@ -1607,7 +1739,7 @@ class AsyncApp:
             self.result_modbus.insert(tk.END, "\n⚠️ Отправка сигнала остановки...\n")
             self.result_modbus.config(state='disabled')
 
-    def _run_modbus_check(self, conn_type, address, port, slave, start_cell, end_cell, device_name):
+    def _run_modbus_check(self, conn_type, address, port, slave, start_cell, end_cell, device_name, serial_settings=None):
         """Фоновая задача опроса."""
         try:
             def on_progress(msg, pct):
@@ -1621,6 +1753,7 @@ class AsyncApp:
                 start_cell=start_cell,
                 end_cell=end_cell,
                 device_name=device_name,
+                serial_settings=serial_settings,
                 cancel_event=self.cancel_modbus_event,
                 progress_callback=on_progress
             )
@@ -1649,6 +1782,16 @@ class AsyncApp:
             port = int(port_str)
         except ValueError:
             messagebox.showerror("Ошибка", "Port/Скорость должны быть числом.")
+            return
+        try:
+            serial_settings = self._parse_serial_settings(
+                conn_type,
+                self.entry_di15_parity,
+                self.entry_di15_stopbits,
+                self.entry_di15_bytesize,
+            )
+        except ValueError as exc:
+            messagebox.showerror("Ошибка COM параметров", str(exc))
             return
         if not slaves_input:
             messagebox.showwarning("Внимание", "Введите хотя бы один Slave ID для DI15.")
@@ -1679,7 +1822,7 @@ class AsyncApp:
 
         threading.Thread(
             target=self._run_di15_check,
-            args=(conn_type, address, port, slave_ids, device_name),
+            args=(conn_type, address, port, slave_ids, device_name, serial_settings),
             daemon=True,
             name="DI15_Thread"
         ).start()
@@ -1689,7 +1832,7 @@ class AsyncApp:
             self.cancel_di15_event.set()
             self._append_text(self.result_di15, "⚠️ Отправка сигнала остановки DI15...")
 
-    def _run_di15_check(self, conn_type, address, port, slave_ids, device_name):
+    def _run_di15_check(self, conn_type, address, port, slave_ids, device_name, serial_settings=None):
         started = time.time()
         try:
             def on_progress(msg, pct):
@@ -1701,6 +1844,7 @@ class AsyncApp:
                 port=port,
                 slaves=slave_ids,
                 device_name=device_name,
+                serial_settings=serial_settings,
                 cancel_event=self.cancel_di15_event,
                 progress_callback=on_progress,
             )
@@ -1788,6 +1932,16 @@ class AsyncApp:
         except ValueError:
             messagebox.showerror("Ошибка", "Port должен быть числом!")
             return
+        try:
+            serial_settings = self._parse_serial_settings(
+                conn_type,
+                self.entry_tk_parity,
+                self.entry_tk_stopbits,
+                self.entry_tk_bytesize,
+            )
+        except ValueError as exc:
+            messagebox.showerror("Ошибка COM параметров", str(exc))
+            return
         
         if not slaves_input:
             messagebox.showwarning("Внимание", "Введите хотя бы один Slave ID!")
@@ -1824,12 +1978,12 @@ class AsyncApp:
         
         threading.Thread(
             target=self._run_tk_check, 
-            args=(conn_type, address, port, slave_ids, device_name), 
+            args=(conn_type, address, port, slave_ids, device_name, serial_settings), 
             daemon=True, 
             name="TK_Thread"
         ).start()
 
-    def _run_tk_check(self, conn_type, address, port, slave_ids, device_name):
+    def _run_tk_check(self, conn_type, address, port, slave_ids, device_name, serial_settings=None):
         try:
             def on_progress(msg, pct):
                 self.queue.put(('tk_progress', msg, pct))
@@ -1841,7 +1995,8 @@ class AsyncApp:
                 device_name=device_name,
                 cancel_event=self.cancel_tk_event,
                 progress_callback=on_progress,
-                connection_type=conn_type
+                connection_type=conn_type,
+                serial_settings=serial_settings
             )
             self.queue.put(('tk_data', results))
             self.queue.put(('tk_result', tk_checker.format_result_for_display(results)))
@@ -1872,6 +2027,16 @@ class AsyncApp:
             # angle = float(angle_str) if angle_str else 0
         except ValueError:
             messagebox.showerror("Ошибка", "Port и Угол должны быть числами!")
+            return
+        try:
+            serial_settings = self._parse_serial_settings(
+                conn_type,
+                self.entry_inc_parity,
+                self.entry_inc_stopbits,
+                self.entry_inc_bytesize,
+            )
+        except ValueError as exc:
+            messagebox.showerror("Ошибка COM параметров", str(exc))
             return
         if not slaves_input:
             messagebox.showwarning("Внимание", "Введите хотя бы один Slave ID!")
@@ -1908,11 +2073,11 @@ class AsyncApp:
         
         threading.Thread(
             target=self._run_inc_check,
-            args=(conn_type, address, port, slave_ids, device_name),
+            args=(conn_type, address, port, slave_ids, device_name, serial_settings),
             daemon=True, name="INC_Thread"
         ).start()
 
-    def _run_inc_check(self, conn_type, address, port, slave_ids, device_name):
+    def _run_inc_check(self, conn_type, address, port, slave_ids, device_name, serial_settings=None):
         try:
             def on_progress(msg, pct):
                 self.queue.put(('inc_progress', msg, pct))
@@ -1920,7 +2085,8 @@ class AsyncApp:
                 ip=address, port=port, slaves=slave_ids,
                 device_name=device_name, cancel_event=self.cancel_inc_event,
                 progress_callback=on_progress,
-                connection_type=conn_type
+                connection_type=conn_type,
+                serial_settings=serial_settings
             )
             self.queue.put(('inc_data', results))
             self.queue.put(('inc_result', inc_checker.format_inc_result(results)))

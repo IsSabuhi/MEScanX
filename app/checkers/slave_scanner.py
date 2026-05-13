@@ -26,19 +26,60 @@ def _normalize_serial_port(port_name: str) -> str:
     return port_name
 
 
-def _build_modbus_client(connection_type: str, address: str, port: int, timeout: float):
+def _normalize_serial_settings(serial_settings: dict | None):
+    settings = serial_settings or {}
+    parity = str(settings.get("parity", "N")).strip().upper() or "N"
+    stopbits = settings.get("stopbits", 1)
+    bytesize = settings.get("bytesize", 8)
+    try:
+        stopbits = float(stopbits)
+    except (TypeError, ValueError):
+        stopbits = 1
+    try:
+        bytesize = int(bytesize)
+    except (TypeError, ValueError):
+        bytesize = 8
+    if not SERIAL_AVAILABLE:
+        return parity, stopbits, bytesize
+    parity_map = {
+        "N": serial.PARITY_NONE,
+        "E": serial.PARITY_EVEN,
+        "O": serial.PARITY_ODD,
+        "M": serial.PARITY_MARK,
+        "S": serial.PARITY_SPACE,
+    }
+    stopbits_map = {
+        1.0: serial.STOPBITS_ONE,
+        1.5: serial.STOPBITS_ONE_POINT_FIVE,
+        2.0: serial.STOPBITS_TWO,
+    }
+    bytesize_map = {
+        5: serial.FIVEBITS,
+        6: serial.SIXBITS,
+        7: serial.SEVENBITS,
+        8: serial.EIGHTBITS,
+    }
+    return (
+        parity_map.get(parity, serial.PARITY_NONE),
+        stopbits_map.get(stopbits, serial.STOPBITS_ONE),
+        bytesize_map.get(bytesize, serial.EIGHTBITS),
+    )
+
+
+def _build_modbus_client(connection_type: str, address: str, port: int, timeout: float, serial_settings: dict | None = None):
     conn_type = (connection_type or "tcp").lower()
     if conn_type == "com":
         serial_port = _normalize_serial_port(address)
+        parity, stopbits, bytesize = _normalize_serial_settings(serial_settings)
         return ModbusSerialClient(
             port=serial_port,
             framer=ModbusRtuFramer,
             baudrate=port,
             timeout=timeout,
             retries=0,
-            parity="N",
-            stopbits=1,
-            bytesize=8,
+            parity=parity,
+            stopbits=stopbits,
+            bytesize=bytesize,
         )
     return ModbusTcpClient(
         host=address,
@@ -108,19 +149,20 @@ def _probe_di15_tcp(address: str, port: int, slave_id: int, timeout: float) -> t
                 pass
 
 
-def _probe_di15_com(address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
+def _probe_di15_com(address: str, port: int, slave_id: int, timeout: float, serial_settings: dict | None = None) -> tuple[bool, str]:
     if not SERIAL_AVAILABLE:
         return False, "pyserial не установлен"
     serial_port = _normalize_serial_port(address)
     ser = None
     try:
+        parity, stopbits, bytesize = _normalize_serial_settings(serial_settings)
         ser = serial.Serial(
             port=serial_port,
             baudrate=port,
             timeout=timeout,
-            parity=serial.PARITY_NONE,
-            stopbits=serial.STOPBITS_ONE,
-            bytesize=serial.EIGHTBITS,
+            parity=parity,
+            stopbits=stopbits,
+            bytesize=bytesize,
         )
         for code_message, expected_code in ((1, 129), (2, 130)):
             ser.reset_input_buffer()
@@ -139,10 +181,17 @@ def _probe_di15_com(address: str, port: int, slave_id: int, timeout: float) -> t
                 pass
 
 
-def _probe_di15_slave(connection_type: str, address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
+def _probe_di15_slave(
+    connection_type: str,
+    address: str,
+    port: int,
+    slave_id: int,
+    timeout: float,
+    serial_settings: dict | None = None,
+) -> tuple[bool, str]:
     conn_type = (connection_type or "tcp").lower()
     if conn_type == "com":
-        return _probe_di15_com(address, port, slave_id, timeout)
+        return _probe_di15_com(address, port, slave_id, timeout, serial_settings=serial_settings)
     return _probe_di15_tcp(address, port, slave_id, timeout)
 
 
@@ -201,20 +250,21 @@ def _probe_acc_tcp(address: str, port: int, slave_id: int, timeout: float) -> tu
                 pass
 
 
-def _probe_acc_com(address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
+def _probe_acc_com(address: str, port: int, slave_id: int, timeout: float, serial_settings: dict | None = None) -> tuple[bool, str]:
     if not SERIAL_AVAILABLE:
         return False, "pyserial не установлен"
     serial_port = _normalize_serial_port(address)
     ser = None
     try:
         request = _build_acc_request(slave_id, memory_cell=0, packets=1)
+        parity, stopbits, bytesize = _normalize_serial_settings(serial_settings)
         ser = serial.Serial(
             port=serial_port,
             baudrate=port,
             timeout=timeout,
-            parity=serial.PARITY_NONE,
-            stopbits=serial.STOPBITS_ONE,
-            bytesize=serial.EIGHTBITS,
+            parity=parity,
+            stopbits=stopbits,
+            bytesize=bytesize,
         )
         ser.reset_input_buffer()
         ser.write(request)
@@ -232,10 +282,17 @@ def _probe_acc_com(address: str, port: int, slave_id: int, timeout: float) -> tu
                 pass
 
 
-def _probe_acc_slave(connection_type: str, address: str, port: int, slave_id: int, timeout: float) -> tuple[bool, str]:
+def _probe_acc_slave(
+    connection_type: str,
+    address: str,
+    port: int,
+    slave_id: int,
+    timeout: float,
+    serial_settings: dict | None = None,
+) -> tuple[bool, str]:
     conn_type = (connection_type or "tcp").lower()
     if conn_type == "com":
-        return _probe_acc_com(address, port, slave_id, timeout)
+        return _probe_acc_com(address, port, slave_id, timeout, serial_settings=serial_settings)
     return _probe_acc_tcp(address, port, slave_id, timeout)
 
 
@@ -251,6 +308,7 @@ def scan_slave_availability(
     cancel_event=None,
     progress_callback=None,
     protocol: str = "modbus",
+    serial_settings: dict | None = None,
 ) -> dict:
     if slave_ids is None:
         slave_ids = list(range(start_slave, end_slave + 1))
@@ -263,7 +321,7 @@ def scan_slave_availability(
     total = len(slave_ids)
 
     if protocol == "modbus":
-        client = _build_modbus_client(connection_type, address, port, timeout)
+        client = _build_modbus_client(connection_type, address, port, timeout, serial_settings=serial_settings)
         if not client.connect():
             return {
                 "success": False,
@@ -310,9 +368,13 @@ def scan_slave_availability(
                     "details": details,
                 }
             if protocol == "di15":
-                is_occupied, source = _probe_di15_slave(connection_type, address, port, slave, timeout)
+                is_occupied, source = _probe_di15_slave(
+                    connection_type, address, port, slave, timeout, serial_settings=serial_settings
+                )
             elif protocol == "acc_raw":
-                is_occupied, source = _probe_acc_slave(connection_type, address, port, slave, timeout)
+                is_occupied, source = _probe_acc_slave(
+                    connection_type, address, port, slave, timeout, serial_settings=serial_settings
+                )
             else:
                 is_occupied, source = False, f"неизвестный протокол: {protocol}"
 

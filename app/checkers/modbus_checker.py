@@ -204,7 +204,47 @@ def connect_tcp(ip: str, port: int, timeout: float) -> Optional[socket.socket]:
         return None
 
 
-def connect_com(port: str, baudrate: int, timeout: float) -> Optional['serial.Serial']:
+def _normalize_serial_settings(serial_settings: dict | None):
+    settings = serial_settings or {}
+    parity = str(settings.get("parity", "N")).strip().upper() or "N"
+    stopbits = settings.get("stopbits", 1)
+    bytesize = settings.get("bytesize", 8)
+    try:
+        stopbits = float(stopbits)
+    except (TypeError, ValueError):
+        stopbits = 1
+    try:
+        bytesize = int(bytesize)
+    except (TypeError, ValueError):
+        bytesize = 8
+    if not SERIAL_AVAILABLE:
+        return parity, stopbits, bytesize
+    parity_map = {
+        "N": serial.PARITY_NONE,
+        "E": serial.PARITY_EVEN,
+        "O": serial.PARITY_ODD,
+        "M": serial.PARITY_MARK,
+        "S": serial.PARITY_SPACE,
+    }
+    stopbits_map = {
+        1.0: serial.STOPBITS_ONE,
+        1.5: serial.STOPBITS_ONE_POINT_FIVE,
+        2.0: serial.STOPBITS_TWO,
+    }
+    bytesize_map = {
+        5: serial.FIVEBITS,
+        6: serial.SIXBITS,
+        7: serial.SEVENBITS,
+        8: serial.EIGHTBITS,
+    }
+    return (
+        parity_map.get(parity, serial.PARITY_NONE),
+        stopbits_map.get(stopbits, serial.STOPBITS_ONE),
+        bytesize_map.get(bytesize, serial.EIGHTBITS),
+    )
+
+
+def connect_com(port: str, baudrate: int, timeout: float, serial_settings: dict | None = None) -> Optional['serial.Serial']:
     """Устанавливает COM-соединение."""
     if not SERIAL_AVAILABLE:
         logger.error("Библиотека pyserial не установлена. Выполните: pip install pyserial")
@@ -213,14 +253,16 @@ def connect_com(port: str, baudrate: int, timeout: float) -> Optional['serial.Se
         # Нормализация имени порта для Windows
         if port.startswith("COM") and not port.startswith("\\\\.\\"):
             port = f"\\\\.\\{port}"
+
+        parity, stopbits, bytesize = _normalize_serial_settings(serial_settings)
         
         ser = serial.Serial(
             port=port,
             baudrate=baudrate,
             timeout=timeout,
-            parity=serial.PARITY_NONE,
-            stopbits=serial.STOPBITS_ONE,
-            bytesize=serial.EIGHTBITS
+            parity=parity,
+            stopbits=stopbits,
+            bytesize=bytesize
         )
         logger.info(f"COM подключено: {port} @ {baudrate}")
         return ser
@@ -361,6 +403,7 @@ def check_modbus_raw(
     end_cell: int = TOTAL_CELLS - 1,
     slow_threshold_ms: int = DEFAULT_SLOW_CELL_MS,
     device_name: str = None,
+    serial_settings: dict | None = None,
     cancel_event: threading.Event = None,
     progress_callback: callable = None
 ) -> dict:
@@ -396,7 +439,7 @@ def check_modbus_raw(
         conn = connect_tcp(address, port, DEFAULT_TIMEOUT)
         is_tcp = True
     else:
-        conn = connect_com(address, port, DEFAULT_TIMEOUT)
+        conn = connect_com(address, port, DEFAULT_TIMEOUT, serial_settings=serial_settings)
         is_tcp = False
     
     if not conn:
