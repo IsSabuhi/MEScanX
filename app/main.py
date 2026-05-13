@@ -243,6 +243,17 @@ class AsyncApp:
         for widget in widgets:
             widget.configure(state=state)
 
+    def _set_serial_frame_visibility(self, frame, visible: bool, before_widget=None):
+        if visible:
+            if str(frame.winfo_manager()) != "pack":
+                kwargs = {"fill": "x", "padx": 5, "pady": 2}
+                if before_widget is not None:
+                    kwargs["before"] = before_widget
+                frame.pack(**kwargs)
+        else:
+            if str(frame.winfo_manager()) == "pack":
+                frame.pack_forget()
+
     def _copy_text_report(self, text_widget, report_name: str):
         content = text_widget.get("1.0", tk.END).strip()
         if not content:
@@ -944,10 +955,12 @@ class AsyncApp:
         self.entry_tk_bytesize = ttk.Combobox(tk_serial_frame, width=6, state="normal", values=self.serial_bytesize_options)
         self.entry_tk_bytesize.pack(side='left', padx=5)
         self.entry_tk_bytesize.set("8")
+        self.tk_serial_frame = tk_serial_frame
 
         # Slave ID 
         slave_frame = ttk.Frame(params_frame)
         slave_frame.pack(fill='x', padx=5, pady=2)
+        self.tk_slave_frame = slave_frame
         ttk.Label(slave_frame, text="Slave ID:", width=12).pack(side='left')
         self.entry_tk_slave = ttk.Entry(slave_frame, width=30)
         self.entry_tk_slave.pack(side='left', padx=5)
@@ -1115,10 +1128,12 @@ class AsyncApp:
         self.entry_inc_bytesize = ttk.Combobox(inc_serial_frame, width=6, state="normal", values=self.serial_bytesize_options)
         self.entry_inc_bytesize.pack(side='left', padx=5)
         self.entry_inc_bytesize.set("8")
+        self.inc_serial_frame = inc_serial_frame
 
         # Slave ID с поддержкой диапазонов
         slave_frame = ttk.Frame(params_frame)
         slave_frame.pack(fill='x', padx=5, pady=2)
+        self.inc_slave_frame = slave_frame
         ttk.Label(slave_frame, text="Slave ID:", width=12).pack(side='left')
         self.entry_inc_slave = ttk.Entry(slave_frame, width=30)
         self.entry_inc_slave.pack(side='left', padx=5)
@@ -1245,6 +1260,7 @@ class AsyncApp:
             [self.entry_tk_parity, self.entry_tk_stopbits, self.entry_tk_bytesize],
             enabled=(conn == "com")
         )
+        self._set_serial_frame_visibility(self.tk_serial_frame, conn == "com", before_widget=self.tk_slave_frame)
 
     def _toggle_inc_fields(self):
         """Переключает подписи полей INC для TCP/COM."""
@@ -1266,6 +1282,7 @@ class AsyncApp:
             [self.entry_inc_parity, self.entry_inc_stopbits, self.entry_inc_bytesize],
             enabled=(conn == "com")
         )
+        self._set_serial_frame_visibility(self.inc_serial_frame, conn == "com", before_widget=self.inc_slave_frame)
 
         current = self._inc_conn_values.get(conn, {})
         defaults = self._inc_conn_defaults.get(conn, {})
@@ -1333,9 +1350,11 @@ class AsyncApp:
         self.entry_di15_bytesize = ttk.Combobox(di15_serial_frame, width=6, state="normal", values=self.serial_bytesize_options)
         self.entry_di15_bytesize.pack(side='left', padx=5)
         self.entry_di15_bytesize.set("8")
+        self.di15_serial_frame = di15_serial_frame
 
         slave_frame = ttk.Frame(params_frame)
         slave_frame.pack(fill='x', padx=5, pady=2)
+        self.di15_slave_frame = slave_frame
         ttk.Label(slave_frame, text="Slave ID:", width=12).pack(side='left')
         self.entry_di15_slave = ttk.Entry(slave_frame, width=30)
         self.entry_di15_slave.pack(side='left', padx=5)
@@ -1452,6 +1471,7 @@ class AsyncApp:
             [self.entry_di15_parity, self.entry_di15_stopbits, self.entry_di15_bytesize],
             enabled=(conn == "com")
         )
+        self._set_serial_frame_visibility(self.di15_serial_frame, conn == "com", before_widget=self.di15_slave_frame)
 
     # ==================== ВКЛАДКА MODBUS RAW ====================
     def setup_modbus_tab(self):
@@ -1512,10 +1532,12 @@ class AsyncApp:
         self.entry_modbus_bytesize = ttk.Combobox(modbus_serial_frame, width=6, state="normal", values=self.serial_bytesize_options)
         self.entry_modbus_bytesize.pack(side='left', padx=5)
         self.entry_modbus_bytesize.set("8")
+        self.modbus_serial_frame = modbus_serial_frame
         
         # Slave и диапазон ячеек
         slave_frame = ttk.Frame(params_frame)
         slave_frame.pack(fill='x', padx=5, pady=2)
+        self.modbus_slave_frame = slave_frame
         
         ttk.Label(slave_frame, text="Slave ID:", width=12).pack(side='left')
         self.entry_modbus_slave = ttk.Entry(slave_frame, width=8)
@@ -1649,6 +1671,7 @@ class AsyncApp:
             [self.entry_modbus_parity, self.entry_modbus_stopbits, self.entry_modbus_bytesize],
             enabled=(conn == "com")
         )
+        self._set_serial_frame_visibility(self.modbus_serial_frame, conn == "com", before_widget=self.modbus_slave_frame)
 
         current = self._modbus_conn_values.get(conn, {})
         defaults = self._modbus_conn_defaults.get(conn, {})
