@@ -264,6 +264,11 @@ class AsyncApp:
         self.root.update_idletasks()
         messagebox.showinfo("Копирование", f"Отчёт {report_name} скопирован в буфер обмена.")
 
+    def _clear_text_report(self, text_widget):
+        text_widget.config(state='normal')
+        text_widget.delete("1.0", tk.END)
+        text_widget.config(state='disabled')
+
     def _append_text(self, text_widget, text: str):
         text_widget.config(state='normal')
         text_widget.insert(tk.END, text + "\n")
@@ -1023,6 +1028,12 @@ class AsyncApp:
             command=lambda: self._copy_text_report(self.result_tk, "TK")
         )
         self.btn_tk_copy.pack(side='left', padx=5)
+        self.btn_tk_clear = ttk.Button(
+            control_frame,
+            text="🧹 Очистить лог",
+            command=lambda: self._clear_text_report(self.result_tk)
+        )
+        self.btn_tk_clear.pack(side='left', padx=5)
         self.btn_tk_export = ttk.Button(
             control_frame,
             text="📊 Экспорт Excel",
@@ -1199,6 +1210,12 @@ class AsyncApp:
             command=lambda: self._copy_text_report(self.result_inc, "INC")
         )
         self.btn_inc_copy.pack(side='left', padx=5)
+        self.btn_inc_clear = ttk.Button(
+            control_frame,
+            text="🧹 Очистить лог",
+            command=lambda: self._clear_text_report(self.result_inc)
+        )
+        self.btn_inc_clear.pack(side='left', padx=5)
         self.btn_inc_export = ttk.Button(
             control_frame,
             text="📊 Экспорт Excel",
@@ -1412,6 +1429,12 @@ class AsyncApp:
             command=lambda: self._copy_text_report(self.result_di15, "DI15")
         )
         self.btn_di15_copy.pack(side='left', padx=5)
+        self.btn_di15_clear = ttk.Button(
+            control_frame,
+            text="🧹 Очистить лог",
+            command=lambda: self._clear_text_report(self.result_di15)
+        )
+        self.btn_di15_clear.pack(side='left', padx=5)
         self.btn_di15_export = ttk.Button(
             control_frame,
             text="📊 Экспорт Excel",
@@ -1609,6 +1632,12 @@ class AsyncApp:
             command=lambda: self._copy_text_report(self.result_modbus, "Modbus")
         )
         self.btn_modbus_copy.pack(side='left', padx=5)
+        self.btn_modbus_clear = ttk.Button(
+            control_frame,
+            text="🧹 Очистить лог",
+            command=lambda: self._clear_text_report(self.result_modbus)
+        )
+        self.btn_modbus_clear.pack(side='left', padx=5)
         self.btn_modbus_export = ttk.Button(
             control_frame,
             text="📊 Экспорт Excel",
