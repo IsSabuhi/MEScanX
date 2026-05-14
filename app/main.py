@@ -866,7 +866,7 @@ class AsyncApp:
 
         title = ttk.Label(
             about_win,
-            text="MEScanX — справка оператора",
+            text="MEScanX",
             font=("Segoe UI", 12, "bold")
         )
         title.pack(anchor='w', padx=12, pady=(10, 4))
