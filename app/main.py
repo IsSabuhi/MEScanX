@@ -388,10 +388,11 @@ class AsyncApp:
                 probe_registers = ()
                 scan_timeout = 1.0
             elif tab == "inc":
-                # INC стабильно отвечает на базовые регистры 0..1 и регистр номера СИ (27).
-                protocol = "modbus"
-                probe_registers = (0x0000, 0x0001, 0x001B)
-                scan_timeout = 2.0
+                # Для INC используем ту же raw-логику, что и для ACC (Function 203),
+                # т.к. на вашей линии этот способ сканирования работает стабильнее.
+                protocol = "acc_raw"
+                probe_registers = ()
+                scan_timeout = 1.0
             elif tab == "tk":
                 # TK обычно доступен через служебные регистры статуса/типа/кол-ва датчиков.
                 protocol = "modbus"

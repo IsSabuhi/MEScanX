@@ -386,7 +386,7 @@ def scan_slave_availability(
             details.append({"slave": slave, "occupied": is_occupied, "source": source})
             if progress_callback:
                 pct = idx / total * 100
-                prefix = "DI15" if protocol == "di15" else ("ACC" if protocol == "acc_raw" else "SCAN")
+                prefix = "DI15" if protocol == "di15" else ("RAW203" if protocol == "acc_raw" else "SCAN")
                 progress_callback(f"Проверка {prefix} Slave {slave} ({idx}/{total})", pct)
 
     return {
