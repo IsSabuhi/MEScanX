@@ -22,7 +22,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='Devices_Checker',
+    name='MEScanX',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -27,7 +27,7 @@ if getattr(sys, 'frozen', False):
 class AsyncApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Devices_Checker")
+        self.root.title("MEScanX")
         self.root.geometry("750x650")
         self.root.minsize(600, 500)
         self.cancel_modbus_event = threading.Event() 
@@ -865,7 +865,7 @@ class AsyncApp:
 
         title = ttk.Label(
             about_win,
-            text="Devices_Checker — справка оператора",
+            text="MEScanX — справка оператора",
             font=("Segoe UI", 12, "bold")
         )
         title.pack(anchor='w', padx=12, pady=(10, 4))

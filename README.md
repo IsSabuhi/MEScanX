@@ -1,4 +1,4 @@
-# Devices Checker (TK / INC / ACC / DI15)
+# MEScanX (TK / INC / ACC / DI15)
 
 Десктопное приложение на Python + Tkinter для ручного опроса устройств по TCP/IP и COM-порту, проверки данных, сканирования slave ID и формирования подробных Excel-отчётов.
 
@@ -40,7 +40,7 @@
 │   ├── main.py                    # GUI (вкладки, очереди, экспорт, сканирование)
 │   ├── build.bat                  # сборка EXE через PyInstaller
 │   ├── requirements.txt           # зависимости
-│   ├── Devices_Checker.spec       # spec-файл PyInstaller
+│   ├── Devices_Checker.spec       # spec-файл PyInstaller для MEScanX
 │   └── checkers/
 │       ├── tk_checker.py          # логика TK
 │       ├── inc_acc_checker.py     # логика INC
@@ -91,7 +91,7 @@ build.bat
 После успешной сборки файл будет в:
 
 ```text
-app/dist/Devices_Checker.exe
+app/dist/MEScanX.exe
 ```
 
 ## Как пользоваться (кратко)

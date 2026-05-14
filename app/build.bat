@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 echo ========================================
-echo   Сборка Devices_Checker.exe 
+echo   Сборка MEScanX.exe 
 echo ========================================
 
 REM Проверка Python
@@ -37,7 +37,7 @@ rmdir /s /q %TEMP%\_MEI* 2>nul
 
 REM 
 pyinstaller --clean ^
-    --name Devices_Checker ^
+    --name MEScanX ^
     --onefile ^
     --windowed ^
     --noupx ^
@@ -53,12 +53,12 @@ pyinstaller --clean ^
     main.py
 
 REM Проверка результата
-if exist dist\Devices_Checker.exe (
+if exist dist\MEScanX.exe (
     echo.
     echo ========================================
     echo   УСПЕШНО!
     echo   Размер: %~z1 байт
-    echo   Путь: dist\Devices_Checker.exe
+    echo   Путь: dist\MEScanX.exe
     echo ========================================
     explorer dist
 ) else (
