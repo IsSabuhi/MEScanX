@@ -51,6 +51,7 @@ class AsyncApp:
         self.last_tk_results = []
         self.last_inc_results = []
         self.last_modbus_result = None
+        self.last_modbus_results = []
         self.last_di15_results = []
         self.cancel_di15_event = threading.Event()
 
@@ -610,16 +611,16 @@ class AsyncApp:
         if not OPENPYXL_AVAILABLE:
             self._export_tree_to_excel(self.tree_modbus, "Modbus", self.result_modbus)
             return
-        if not self.last_modbus_result:
+        results = []
+        if isinstance(getattr(self, "last_modbus_results", None), list):
+            results = [item for item in self.last_modbus_results if isinstance(item, dict)]
+        if not results and isinstance(self.last_modbus_result, dict):
+            results = [self.last_modbus_result]
+        if not results:
             self._export_tree_to_excel(self.tree_modbus, "Modbus", self.result_modbus)
             return
         try:
             workbook, _, _ = self._build_base_export_workbook(self.tree_modbus, self.result_modbus)
-            result = self.last_modbus_result
-            stats = result.get("statistics", {}) if isinstance(result.get("statistics"), dict) else {}
-            x_stats = stats.get("x", {}) if isinstance(stats.get("x"), dict) else {}
-            y_stats = stats.get("y", {}) if isinstance(stats.get("y"), dict) else {}
-            read_range = result.get("read_range", {}) if isinstance(result.get("read_range"), dict) else {}
 
             details = workbook.create_sheet("Modbus_Детали")
             details_headers = [
@@ -632,71 +633,88 @@ class AsyncApp:
             details.append(details_headers)
             for cell in details[1]:
                 cell.font = Font(bold=True)
-            timing = result.get("timing", {}) if isinstance(result.get("timing"), dict) else {}
-            details.append([
-                result.get("device", "Unknown"),
-                result.get("connection", "—"),
-                result.get("slave", "—"),
-                result.get("device_si", "—") if result.get("device_si") is not None else "—",
-                "yes" if result.get("success") else "no",
-                read_range.get("start_cell", "—"),
-                read_range.get("end_cell", "—"),
-                result.get("expected_values", "—"),
-                x_stats.get("count", 0),
-                y_stats.get("count", 0),
-                x_stats.get("min", "—"),
-                x_stats.get("max", "—"),
-                x_stats.get("avg", "—"),
-                y_stats.get("min", "—"),
-                y_stats.get("max", "—"),
-                y_stats.get("avg", "—"),
-                timing.get("avg_ms", "—"),
-                timing.get("max_ms", "—"),
-                len(result.get("slow_cells", [])) if isinstance(result.get("slow_cells"), list) else "—",
-                timing.get("threshold_ms", "—"),
-                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(result.get("timestamp", time.time())))
-            ])
+            for result in results:
+                stats = result.get("statistics", {}) if isinstance(result.get("statistics"), dict) else {}
+                x_stats = stats.get("x", {}) if isinstance(stats.get("x"), dict) else {}
+                y_stats = stats.get("y", {}) if isinstance(stats.get("y"), dict) else {}
+                read_range = result.get("read_range", {}) if isinstance(result.get("read_range"), dict) else {}
+                timing = result.get("timing", {}) if isinstance(result.get("timing"), dict) else {}
+                details.append([
+                    result.get("device", "Unknown"),
+                    result.get("connection", "—"),
+                    result.get("slave", "—"),
+                    result.get("device_si", "—") if result.get("device_si") is not None else "—",
+                    "yes" if result.get("success") else "no",
+                    read_range.get("start_cell", "—"),
+                    read_range.get("end_cell", "—"),
+                    result.get("expected_values", "—"),
+                    x_stats.get("count", 0),
+                    y_stats.get("count", 0),
+                    x_stats.get("min", "—"),
+                    x_stats.get("max", "—"),
+                    x_stats.get("avg", "—"),
+                    y_stats.get("min", "—"),
+                    y_stats.get("max", "—"),
+                    y_stats.get("avg", "—"),
+                    timing.get("avg_ms", "—"),
+                    timing.get("max_ms", "—"),
+                    len(result.get("slow_cells", [])) if isinstance(result.get("slow_cells"), list) else "—",
+                    timing.get("threshold_ms", "—"),
+                    time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(result.get("timestamp", time.time())))
+                ])
             self._autofit_sheet(details, max_width=80)
 
             errors_sheet = workbook.create_sheet("Modbus_Ошибки")
-            errors_sheet.append(["Error"])
+            errors_sheet.append(["Slave", "Error"])
             errors_sheet["A1"].font = Font(bold=True)
-            for err in result.get("errors", []):
-                errors_sheet.append([err])
+            errors_sheet["B1"].font = Font(bold=True)
+            for result in results:
+                slave = result.get("slave", "—")
+                errors = result.get("errors", [])
+                if isinstance(errors, list) and errors:
+                    for err in errors:
+                        errors_sheet.append([slave, err])
+                    continue
+                if result.get("error"):
+                    errors_sheet.append([slave, result.get("error")])
             self._autofit_sheet(errors_sheet, max_width=120)
 
             values_sheet = workbook.create_sheet("Modbus_Значения")
-            values_sheet.append(["Index", "X", "Y"])
+            values_sheet.append(["Slave", "Index", "X", "Y"])
             for cell in values_sheet[1]:
                 cell.font = Font(bold=True)
-            raw_values = result.get("raw_values", {}) if isinstance(result.get("raw_values"), dict) else {}
-            x_vals = raw_values.get("x", []) if isinstance(raw_values.get("x"), list) else []
-            y_vals = raw_values.get("y", []) if isinstance(raw_values.get("y"), list) else []
-            max_len = max(len(x_vals), len(y_vals))
-            for idx in range(max_len):
-                x_val = x_vals[idx] if idx < len(x_vals) else None
-                y_val = y_vals[idx] if idx < len(y_vals) else None
-                values_sheet.append([idx, x_val, y_val])
+            for result in results:
+                raw_values = result.get("raw_values", {}) if isinstance(result.get("raw_values"), dict) else {}
+                x_vals = raw_values.get("x", []) if isinstance(raw_values.get("x"), list) else []
+                y_vals = raw_values.get("y", []) if isinstance(raw_values.get("y"), list) else []
+                max_len = max(len(x_vals), len(y_vals))
+                for idx in range(max_len):
+                    x_val = x_vals[idx] if idx < len(x_vals) else None
+                    y_val = y_vals[idx] if idx < len(y_vals) else None
+                    values_sheet.append([result.get("slave", "—"), idx, x_val, y_val])
             self._autofit_sheet(values_sheet, max_width=30)
 
             timings_sheet = workbook.create_sheet("Modbus_Тайминги")
-            timings_sheet.append(["Cell", "DurationMs", "IsSlow", "Status"])
+            timings_sheet.append(["Slave", "Cell", "DurationMs", "IsSlow", "Status"])
             for cell in timings_sheet[1]:
                 cell.font = Font(bold=True)
-            slow_threshold = timing.get("threshold_ms", modbus_checker.DEFAULT_SLOW_CELL_MS)
-            for entry in result.get("cell_timings", []):
-                if not isinstance(entry, dict):
-                    continue
-                elapsed_ms = entry.get("elapsed_ms", "—")
-                is_slow = "no"
-                if isinstance(elapsed_ms, (int, float)):
-                    is_slow = "yes" if elapsed_ms >= slow_threshold else "no"
-                timings_sheet.append([
-                    entry.get("cell", "—"),
-                    elapsed_ms,
-                    is_slow,
-                    entry.get("status", "")
-                ])
+            for result in results:
+                timing = result.get("timing", {}) if isinstance(result.get("timing"), dict) else {}
+                slow_threshold = timing.get("threshold_ms", modbus_checker.DEFAULT_SLOW_CELL_MS)
+                for entry in result.get("cell_timings", []):
+                    if not isinstance(entry, dict):
+                        continue
+                    elapsed_ms = entry.get("elapsed_ms", "—")
+                    is_slow = "no"
+                    if isinstance(elapsed_ms, (int, float)):
+                        is_slow = "yes" if elapsed_ms >= slow_threshold else "no"
+                    timings_sheet.append([
+                        result.get("slave", "—"),
+                        entry.get("cell", "—"),
+                        elapsed_ms,
+                        is_slow,
+                        entry.get("status", "")
+                    ])
             self._autofit_sheet(timings_sheet, max_width=40)
 
             file_path = self._select_export_path("Modbus_Detailed")
@@ -811,20 +829,24 @@ class AsyncApp:
 
     def _populate_modbus_tree(self, result):
         self._clear_tree(self.tree_modbus)
-        stats = result.get("statistics", {})
-        x_count = stats.get("x", {}).get("count", 0) if isinstance(stats.get("x"), dict) else 0
-        self.tree_modbus.insert(
-            "",
-            tk.END,
-            values=(
-                result.get("slave", "—"),
-                result.get("device_si", "—") if result.get("device_si") is not None else "—",
-                "✅" if result.get("success") else "❌",
-                x_count,
-                len(result.get("errors", [])),
-                time.strftime("%H:%M:%S", time.localtime(result.get("timestamp", time.time())))
+        results = result if isinstance(result, list) else [result]
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            stats = item.get("statistics", {})
+            x_count = stats.get("x", {}).get("count", 0) if isinstance(stats.get("x"), dict) else 0
+            self.tree_modbus.insert(
+                "",
+                tk.END,
+                values=(
+                    item.get("slave", "—"),
+                    item.get("device_si", "—") if item.get("device_si") is not None else "—",
+                    "✅" if item.get("success") else "❌",
+                    x_count,
+                    len(item.get("errors", [])),
+                    time.strftime("%H:%M:%S", time.localtime(item.get("timestamp", time.time())))
+                )
             )
-        )
 
     def _populate_di15_tree(self, results):
         self._clear_tree(self.tree_di15)
@@ -1593,9 +1615,20 @@ class AsyncApp:
         self.modbus_slave_frame = slave_frame
         
         ttk.Label(slave_frame, text="Slave ID:", width=12).pack(side='left')
-        self.entry_modbus_slave = ttk.Entry(slave_frame, width=8)
+        self.entry_modbus_slave = ttk.Entry(slave_frame, width=22)
         self.entry_modbus_slave.pack(side='left', padx=5)
         self.entry_modbus_slave.insert(0, "1")
+        self.lbl_modbus_slave_hint = ttk.Label(
+            slave_frame,
+            text="💡 Формат: 1,2,5-10",
+            font=("Segoe UI", 8),
+            foreground="#666",
+        )
+        self.lbl_modbus_slave_hint.pack(side='left', padx=(8, 0))
+        self.entry_modbus_slave.bind(
+            "<KeyRelease>",
+            lambda _e: self._update_slave_hint(self.entry_modbus_slave, self.lbl_modbus_slave_hint)
+        )
         
         ttk.Label(slave_frame, text="Ячейки:", width=12).pack(side='left', padx=(15, 0))
         self.entry_modbus_cells = ttk.Entry(slave_frame, width=15)
@@ -1707,6 +1740,7 @@ class AsyncApp:
         self.result_modbus.config(state='disabled')
         
         self._update_cells_hint()
+        self._update_slave_hint(self.entry_modbus_slave, self.lbl_modbus_slave_hint)
         self._update_status_indicator('modbus', 'idle')
         self._toggle_modbus_fields()  # Инициализация видимости полей
 
@@ -1753,7 +1787,8 @@ class AsyncApp:
             self._modbus_conn_values[conn_type]["port"] = port_str
         slave_str = self.entry_modbus_slave.get().strip()
         cells_str = self.entry_modbus_cells.get().strip()
-        device_name = self.entry_modbus_name.get().strip() or None
+        base_name = self.entry_modbus_name.get().strip()
+        slave_ids, invalid_tokens = self._parse_slave_input(slave_str)
         
         # Валидация
         if not address:
@@ -1761,9 +1796,8 @@ class AsyncApp:
             return
         try:
             port = int(port_str)
-            slave = int(slave_str) if slave_str else 1
         except ValueError:
-            messagebox.showerror("Ошибка", "Port и Slave ID должны быть числами!")
+            messagebox.showerror("Ошибка", "Port/Скорость должны быть числом!")
             return
         try:
             serial_settings = self._parse_serial_settings(
@@ -1775,6 +1809,17 @@ class AsyncApp:
         except ValueError as exc:
             messagebox.showerror("Ошибка COM параметров", str(exc))
             return
+
+        if not slave_str:
+            messagebox.showwarning("Внимание", "Введите хотя бы один Slave ID!")
+            return
+        if not slave_ids:
+            messagebox.showerror("Ошибка", "Не удалось распознать ни одного корректного Slave ID.")
+            return
+        if invalid_tokens:
+            messagebox.showwarning("Внимание", f"Некоторые значения проигнорированы: {', '.join(invalid_tokens[:5])}")
+
+        device_name = self._build_run_device_name(base_name, "ACC_Line", slave_ids)
         
         # Парсинг диапазона ячеек
         try:
@@ -1790,25 +1835,30 @@ class AsyncApp:
         self._update_status_indicator('modbus', 'running')
         self._set_summary(
             "modbus",
-            total=1,
+            total=len(slave_ids),
             success=0,
             errors=0,
-            running=1,
+            running=len(slave_ids),
             last_run=time.strftime("%H:%M:%S")
         )
         self.btn_modbus_start.config(state='disabled')
         self.btn_modbus_stop.config(state='normal')
         self.progress_modbus['value'] = 0
         self.last_modbus_result = None
+        self.last_modbus_results = []
         self._clear_tree(self.tree_modbus)
         self.result_modbus.config(state='normal')
         self.result_modbus.delete('1.0', tk.END)
-        self.result_modbus.insert(tk.END, f"🔄 {conn_type.upper()} подключение к {address}:{port} (Slave={slave})...\n")
+        self.result_modbus.insert(
+            tk.END,
+            f"🔄 {conn_type.upper()} подключение к {address}:{port} "
+            f"(Slave: {','.join(map(str, slave_ids))}) | Name={device_name}\n"
+        )
         self.result_modbus.config(state='disabled')
         
         threading.Thread(
             target=self._run_modbus_check,
-            args=(conn_type, address, port, slave, start_cell, end_cell, device_name, serial_settings),
+            args=(conn_type, address, port, slave_ids, start_cell, end_cell, device_name, serial_settings),
             daemon=True, name="Modbus_Thread"
         ).start()
 
@@ -1821,26 +1871,49 @@ class AsyncApp:
             self.result_modbus.insert(tk.END, "\n⚠️ Отправка сигнала остановки...\n")
             self.result_modbus.config(state='disabled')
 
-    def _run_modbus_check(self, conn_type, address, port, slave, start_cell, end_cell, device_name, serial_settings=None):
+    def _run_modbus_check(self, conn_type, address, port, slave_ids, start_cell, end_cell, device_name, serial_settings=None):
         """Фоновая задача опроса."""
         try:
-            def on_progress(msg, pct):
-                self.queue.put(('modbus_progress', msg, pct))
-            
-            result = modbus_checker.check_modbus_raw(
-                connection_type=conn_type,
-                address=address,
-                port=port,
-                slave=slave,
-                start_cell=start_cell,
-                end_cell=end_cell,
-                device_name=device_name,
-                serial_settings=serial_settings,
-                cancel_event=self.cancel_modbus_event,
-                progress_callback=on_progress
-            )
-            self.queue.put(('modbus_data', result))
-            self.queue.put(('modbus_result', modbus_checker.format_modbus_result(result)))
+            results = []
+            total_slaves = max(len(slave_ids), 1)
+            for idx, slave in enumerate(slave_ids):
+                if self.cancel_modbus_event and self.cancel_modbus_event.is_set():
+                    break
+
+                slave_name = f"{device_name} (Slave={slave})"
+
+                def on_progress(msg, pct, idx=idx, slave=slave):
+                    local_pct = pct / 100 if isinstance(pct, (int, float)) else 0
+                    overall_pct = ((idx + local_pct) / total_slaves) * 100
+                    self.queue.put(('modbus_progress', f"Slave {slave}: {msg}", overall_pct))
+
+                result = modbus_checker.check_modbus_raw(
+                    connection_type=conn_type,
+                    address=address,
+                    port=port,
+                    slave=slave,
+                    start_cell=start_cell,
+                    end_cell=end_cell,
+                    device_name=slave_name,
+                    serial_settings=serial_settings,
+                    cancel_event=self.cancel_modbus_event,
+                    progress_callback=on_progress
+                )
+                results.append(result)
+                self.queue.put(('modbus_progress', f"Slave {slave} завершён", ((idx + 1) / total_slaves) * 100))
+
+            self.queue.put(('modbus_data', results))
+            if len(results) > 1:
+                success_count = sum(1 for item in results if isinstance(item, dict) and item.get("success"))
+                text_parts = [f"📊 Всего устройств: {len(results)} | Успешно: {success_count}\n" + "=" * 60 + "\n"]
+                for item in results:
+                    if isinstance(item, dict):
+                        text_parts.append(modbus_checker.format_modbus_result(item))
+                self.queue.put(('modbus_result', "\n".join(text_parts)))
+            elif len(results) == 1 and isinstance(results[0], dict):
+                self.queue.put(('modbus_result', modbus_checker.format_modbus_result(results[0])))
+            else:
+                self.queue.put(('modbus_result', "⚠️ Опрос не вернул результатов."))
             
         except Exception as e:
             self.queue.put(('modbus_result', f"❌ Ошибка: {str(e)}"))
@@ -2362,14 +2435,19 @@ class AsyncApp:
                     self.result_modbus.see(tk.END)
                     self.result_modbus.config(state='disabled')
                 elif etype == 'modbus_data':
-                    result = event[1]
-                    self.last_modbus_result = result
-                    self._populate_modbus_tree(result)
+                    raw_result = event[1]
+                    results = raw_result if isinstance(raw_result, list) else [raw_result]
+                    results = [item for item in results if isinstance(item, dict)]
+                    self.last_modbus_results = results
+                    self.last_modbus_result = results[0] if results else None
+                    self._populate_modbus_tree(results)
+                    success_count = sum(1 for item in results if item.get("success"))
+                    total_count = len(results)
                     self._set_summary(
                         'modbus',
-                        total=1,
-                        success=1 if result.get("success") else 0,
-                        errors=0 if result.get("success") else 1,
+                        total=total_count,
+                        success=success_count,
+                        errors=max(total_count - success_count, 0),
                         running=0
                     )
                 elif etype == 'modbus_progress':
