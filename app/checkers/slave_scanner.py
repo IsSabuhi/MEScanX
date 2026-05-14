@@ -76,7 +76,7 @@ def _build_modbus_client(connection_type: str, address: str, port: int, timeout:
             framer=ModbusRtuFramer,
             baudrate=port,
             timeout=timeout,
-            retries=0,
+            retries=1,
             parity=parity,
             stopbits=stopbits,
             bytesize=bytesize,
@@ -86,7 +86,7 @@ def _build_modbus_client(connection_type: str, address: str, port: int, timeout:
         port=port,
         framer=ModbusRtuFramer,
         timeout=timeout,
-        retries=0,
+        retries=1,
     )
 
 
@@ -96,22 +96,23 @@ def _hex_convert(value: int) -> str:
 
 def _probe_modbus_slave(client, slave_id: int, probe_registers: tuple[int, ...]) -> tuple[bool, str]:
     for register in probe_registers:
-        try:
-            response = client.read_holding_registers(register, 1, slave=slave_id)
-            if response and not response.isError():
-                return True, f"holding@0x{register:04X}"
-        except (ConnectionException, ModbusException, OSError):
-            continue
-        except Exception:
-            continue
-        try:
-            response = client.read_input_registers(register, 1, slave=slave_id)
-            if response and not response.isError():
-                return True, f"input@0x{register:04X}"
-        except (ConnectionException, ModbusException, OSError):
-            continue
-        except Exception:
-            continue
+        for _ in range(2):
+            try:
+                response = client.read_holding_registers(register, 1, slave=slave_id)
+                if response and not response.isError():
+                    return True, f"holding@0x{register:04X}"
+            except (ConnectionException, ModbusException, OSError):
+                pass
+            except Exception:
+                pass
+            try:
+                response = client.read_input_registers(register, 1, slave=slave_id)
+                if response and not response.isError():
+                    return True, f"input@0x{register:04X}"
+            except (ConnectionException, ModbusException, OSError):
+                pass
+            except Exception:
+                pass
     return False, "нет ответа по Modbus probe"
 
 

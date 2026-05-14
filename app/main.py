@@ -381,16 +381,34 @@ class AsyncApp:
 
             if tab == "di15":
                 protocol = "di15"
+                probe_registers = ()
+                scan_timeout = 1.0
             elif tab == "modbus":
                 protocol = "acc_raw"
+                probe_registers = ()
+                scan_timeout = 1.0
+            elif tab == "inc":
+                # INC стабильно отвечает на базовые регистры 0..1 и регистр номера СИ (27).
+                protocol = "modbus"
+                probe_registers = (0x0000, 0x0001, 0x001B)
+                scan_timeout = 2.0
+            elif tab == "tk":
+                # TK обычно доступен через служебные регистры статуса/типа/кол-ва датчиков.
+                protocol = "modbus"
+                probe_registers = (0x1000, 0x1002, 0x1004)
+                scan_timeout = 2.0
             else:
                 protocol = "modbus"
+                probe_registers = (0x0000, 0x0001, 0x001B)
+                scan_timeout = 2.0
             result = slave_scanner.scan_slave_availability(
                 connection_type=conn_type,
                 address=address,
                 port=port,
                 slave_ids=scan_ids,
                 protocol=protocol,
+                probe_registers=probe_registers,
+                timeout=scan_timeout,
                 serial_settings=serial_settings,
                 progress_callback=on_progress,
             )
