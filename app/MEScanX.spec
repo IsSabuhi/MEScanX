@@ -1,4 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_submodules
+
+hiddenimports = ['checkers', 'checkers.tk_checker', 'checkers.inc_acc_checker', 'checkers.modbus_checker', 'checkers.di15_checker', 'pymodbus', 'socket']
+hiddenimports += collect_submodules('serial')
 
 
 a = Analysis(
@@ -6,7 +10,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('checkers', 'checkers')],
-    hiddenimports=['checkers', 'checkers.tk_checker', 'checkers.inc_acc_checker', 'checkers.modbus_checker', 'checkers.di15_checker', 'pymodbus', 'serial', 'socket'],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
