@@ -7,6 +7,7 @@ import math
 import time
 import logging
 import threading
+from checkers import modbus_checker
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -95,6 +96,71 @@ def _create_client(connection_type: str, address: str, port: int, serial_setting
     )
 
 
+def _read_via_acc_raw_fallback(
+    address: str,
+    port: int,
+    slave: int,
+    angle: float,
+    device_name: str,
+    connection_type: str,
+    serial_settings: dict | None = None,
+    cancel_event: threading.Event = None,
+) -> dict:
+    """
+    Fallback для ACC-совместимых устройств: чтение через raw Function 203 (ячейка 0).
+    """
+    raw_result = modbus_checker.check_modbus_raw(
+        connection_type=connection_type,
+        address=address,
+        port=port,
+        slave=slave,
+        start_cell=0,
+        end_cell=0,
+        device_name=device_name,
+        serial_settings=serial_settings,
+        cancel_event=cancel_event,
+        progress_callback=None,
+    )
+    if not raw_result.get("success"):
+        fallback_errors = raw_result.get("errors", [])
+        err_text = "; ".join(fallback_errors) if fallback_errors else "ACC raw fallback failed"
+        return {
+            "error": err_text,
+            "success": False,
+            "device": device_name,
+        }
+
+    values = raw_result.get("raw_values", {})
+    x_vals = values.get("x", []) if isinstance(values, dict) else []
+    y_vals = values.get("y", []) if isinstance(values, dict) else []
+    if not x_vals or not y_vals:
+        return {
+            "error": "ACC raw fallback: пустые данные X/Y",
+            "success": False,
+            "device": device_name,
+        }
+
+    x_raw = float(x_vals[0])
+    y_raw = float(y_vals[0])
+    x_rot, y_rot = func_routed(x_raw, y_raw, angle=angle)
+
+    return {
+        "success": True,
+        "device": device_name,
+        "connection_type": connection_type,
+        "address": address,
+        "ip": f"{address}:{port}",
+        "slave": slave,
+        "device_si": raw_result.get("device_si"),
+        "raw": {"x": round(x_raw, 6), "y": round(y_raw, 6)},
+        "rotated": {"x": round(x_rot, 6), "y": round(y_rot, 6)},
+        "measure": {"x": round(x_rot, 3), "y": round(y_rot, 3)},
+        "angle": angle,
+        "timestamp": int(time.time()),
+        "source": "acc-raw203-fallback",
+    }
+
+
 def read_inc_device_manual(
     address: str,
     port: int,
@@ -130,17 +196,34 @@ def read_inc_device_manual(
         result = client.read_holding_registers(0, 4, slave=slave)
         fmw_result = client.read_holding_registers(27, 1, slave=slave)
         client.close()
-        
-        if result.isError():
-            return {"error": f"Read error: {result}", "success": False, "device": device_name}
-        
-        if len(result.registers) < 4:
-            return {"error": f"Недостаточно регистров: {len(result.registers)}/4", "success": False, "device": device_name}
-        
+
         device_si = None
         if fmw_result is not None and not fmw_result.isError() and getattr(fmw_result, "registers", None):
             device_si = fmw_result.registers[0]
-        
+
+        # Если прямой INC read не удался, пробуем ACC raw203 fallback.
+        if result.isError() or len(getattr(result, "registers", [])) < 4:
+            fallback = _read_via_acc_raw_fallback(
+                address=address,
+                port=port,
+                slave=slave,
+                angle=angle,
+                device_name=device_name,
+                connection_type=connection_type,
+                serial_settings=serial_settings,
+                cancel_event=cancel_event,
+            )
+            if fallback.get("success"):
+                if fallback.get("device_si") is None and device_si is not None:
+                    fallback["device_si"] = device_si
+                return fallback
+            root_error = f"Read error: {result}" if result.isError() else f"Недостаточно регистров: {len(getattr(result, 'registers', []))}/4"
+            return {
+                "error": f"{root_error}; fallback: {fallback.get('error', 'unknown')}",
+                "success": False,
+                "device": device_name,
+            }
+
         # Декодирование и расчёт
         x_raw, y_raw = decode_inc_registers(result.registers)
         x_rot, y_rot = func_routed(float(x_raw), float(y_raw), angle=angle)
@@ -160,7 +243,8 @@ def read_inc_device_manual(
             "rotated": {"x": round(x_rot, 2), "y": round(y_rot, 2)},
             "measure": {"x": round(measure_x, 3), "y": round(measure_y, 3)},
             "angle": angle,
-            "timestamp": int(time.time())
+            "timestamp": int(time.time()),
+            "source": "inc-holding-registers",
         }
         
     except (ConnectionException, ModbusException) as e:
@@ -237,6 +321,9 @@ def format_inc_result(results: list[dict]) -> str:
         if res.get("success"):
             m = res["measure"]
             output.append(f"✅ {res['device']} ({res['ip']})")
+            source = res.get("source")
+            if source:
+                output.append(f"   🔎 Source: {source}")
             si_text = res.get("device_si")
             output.append(f"   🏷️ Номер СИ: {si_text if si_text is not None else '—'}")
             output.append(f"   🎯 X: {m['x']:.3f} | Y: {m['y']:.3f}")

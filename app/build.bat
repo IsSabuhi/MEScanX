@@ -47,7 +47,7 @@ pyinstaller --clean ^
     --hidden-import checkers.modbus_checker ^
     --hidden-import checkers.di15_checker ^
     --hidden-import pymodbus ^
-    --hidden-import serial ^
+    --collect-submodules serial ^
     --hidden-import socket ^
     --add-data "checkers;checkers" ^
     main.py
